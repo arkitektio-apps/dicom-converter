@@ -1,0 +1,39 @@
+[project]
+name = "dicom-converter"
+version = "0.1.0"
+description = "Converts DICOM series (MR, CT) into mikro datasets with their scanner state, placed in the patient frame"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "arkitekt[all]>=19.9.0",
+    "dask[array]>=2026.8.0",
+    "kanne>=2.7.0",
+    "mikro>=16.2.0",
+    "nibabel>=5.3",
+    "pydicom>=3.0",
+    "numpy>=2.5.4",
+    "xarray>=2026.9.0",
+    "zarr>=3.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+]
+
+[tool.pytest.ini_options]
+addopts = "-m 'not hub'"
+
+[tool.semantic_release]
+version_variables = ["app.py:__version__"]
+commit_message = "chore(release): {version} [skip ci]"
+tag_format = "v{version}"
+allow_zero_version = true
+
+[tool.semantic_release.branches.release]
+match = "main"
+prerelease = false
+
+[tool.ruff.lint]
+extend-select = ["UP"]
+extend-ignore = ["UP037", "UP038", "UP042", "UP040", "UP046", "UP047", "UP049"]

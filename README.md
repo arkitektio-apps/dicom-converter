@@ -1,0 +1,63 @@
+# dicom-converter
+
+Converts DICOM series (MR, CT, and anything else that stacks) into pyramided mikro datasets.
+
+## The action
+
+**Convert DICOM to Datasets** (`convert_dicom_to_datasets`) takes a mikro `File` that is a
+single `.dcm` (one slice, or an enhanced multi-frame file) or a `.zip` of a whole study, plus
+`levels`, `method`, `stage_scene`, `projection`, `world_name` and `keep_identifying`. It
+returns one dataset per series.
+
+## What it reads
+
+- **Series**: grouped by `SeriesInstanceUID`, split again where a series mixes grids (a
+  three-plane localizer). A series that is not a regular stack is skipped with a warning.
+- **Axes**: `x` column, `y` row, `z` slice along the plane normal, sorted by position, not by
+  file name. Echoes and value kinds (magnitude, phase) become `c`; repeats become `t`.
+  Siemens mosaics and enhanced multi-frame files are unpacked.
+- **Values**: the rescale slope and intercept are applied (CT is in Hounsfield units), and
+  the source file is then linked as `TRANSFORMED`.
+- **Placement**: an affine edge from the image position, orientation and slice step (a tilted
+  gantry is the shear it is) into a millimetre RAS space. DICOM UIDs are not reliably unique,
+  so the `FrameOfReferenceUID` only splits a scope, never joins two: series of one
+  `measurement` event share a space across files; without one, only series of this file with
+  the same patient, study and frame do. An image with no position gets pixel spacing alone.
+  The edge is INFERRED (read off headers), so a registration may correct it. With a
+  `specimen`, each session's space is bound to it as its frame at that event; its first is
+  its main frame.
+- **De-identification** (`deidentify`, on by default): converts a de-identified copy, uploaded
+  as its own File and linked as the datasets' source. The original File is not deleted.
+  - **Removed:** a conservative PS3.15 Basic Profile subset: patient, visit and results groups,
+    every person name, institution, station, accession and request element, curves, overlays,
+    and private elements outside the vendor groups the reader needs (0019, 0029, 0043).
+  - **Kept:** sex, age, size and weight, and the dates.
+  - **Replaced:** UIDs, consistently within one call. The specimen's name becomes the patient
+    name and ID.
+  - **Left out:** files that declare burned-in text, secondary captures, and DICOMDIRs.
+  - Faces are not removed.
+- **Knowledge graph**: give a `specimen` (the patient) and every series MEASURES it, in the
+  given `measurement` event or one new event per study of the file.
+- **Scanner state**: `Modality` picks the spoke on the whole-dataset anchor. MR: field
+  strength, sequence, TR, TE, TI, flip angle, phase encoding axis, acceleration. CT: tube
+  voltage and current, exposure, kernel, pitch, gantry tilt, slice thickness, distances,
+  CTDIvol. Scanner, coil and protocol tags ride along as device settings.
+- **Per channel / volume**: each echo's TE on its `c` anchor; each diffusion volume's b-value
+  and direction (scanner RAS) on its `t` anchor.
+- **Header**: the first file's standard tags as acquisition metadata. Patient, physician and
+  institution tags, private tags and nested sequences are left out; `keep_identifying` keeps
+  the named ones.
+
+## What it does not
+
+- Phase-encoding polarity, readout time and slice timing are vendor-private: convert with
+  dcm2niix and use the NIfTI converter with its sidecar when those matter.
+- GE diffusion directions are not in the patient frame and are left out (b-values are kept).
+- Philips values use the standard rescale (display values), not Philips' private scaling.
+- Irregular slice spacing is noted and placed at the mean step, not resampled.
+
+## Checked against
+
+dcm2niix's reference outputs for the public `neurolabusc/dcm_qa*` sets (GE, Siemens classic
+and XA enhanced, Philips enhanced, Canon enhanced, CT with gantry tilt): same corners, same
+values.
