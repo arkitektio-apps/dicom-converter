@@ -151,7 +151,14 @@ def number(value: Any) -> float | None:
 
 def qty(value: Any, symbol: str) -> str | None:
     magnitude = number(value)
-    return None if magnitude is None else f"{magnitude:g} {symbol}"
+    # 15 digits: `:g` alone keeps six, and a scanner frequency has nine.
+    return None if magnitude is None else f"{magnitude:.15g} {symbol}"
+
+
+def frequency(value: Any) -> str | None:
+    """The tag is in MHz; UIH writes hertz into it. No scanner reaches 10 GHz."""
+    magnitude = number(value)
+    return qty(magnitude, "Hz" if magnitude is not None and magnitude > 10_000 else "MHz")
 
 
 def tag(volume: dicom.Volume, keyword: str) -> Any:
@@ -167,10 +174,8 @@ def jsonable(value: Any) -> Any:
         return value
     if isinstance(value, float):
         return value if math.isfinite(value) else None
-    try:
-        return int(value) if float(value).is_integer() and "." not in str(value) else float(value)
-    except (TypeError, ValueError):
-        return str(value)
+    # Text stays text: the time 083015 and the ID 0012 are not numbers.
+    return str(value)
 
 
 def header_json(volume: dicom.Volume, file: File, identifying: bool) -> str:
@@ -349,7 +354,8 @@ def tag_devices(volume: dicom.Volume, groups: dict[str, tuple[str, ...]]) -> lis
         value = tag(volume, keyword)
         if type(value).__name__ == "MultiValue":
             return setting(keyword, string=", ".join(str(item) for item in value) or None)
-        magnitude = number(value) if not isinstance(value, str) or value.replace(".", "", 1).isdigit() else None
+        # Text stays text, a serial number of digits too.
+        magnitude = None if isinstance(value, str) else number(value)
         if magnitude is not None:
             return setting(keyword, number=magnitude)
         return setting(keyword, string=text(value))
@@ -366,6 +372,17 @@ def mr_sequence(volume: dicom.Volume) -> tuple[MrScanningSequence, ...] | None:
     return found or None
 
 
+def diffusion_input(weighting: tuple[float, tuple[float, float, float] | None]) -> MrDiffusionInput:
+    """A b-value and its direction, taken from patient LPS to scanner RAS."""
+    b, vector = weighting
+    direction = None
+    if vector is not None and b > 0:
+        ras = LPS_TO_RAS @ np.asarray(vector, dtype=float)
+        length = float(np.linalg.norm(ras))
+        direction = tuple(float(v) for v in ras / length) if length > 0 else None
+    return MrDiffusionInput(b_value=qty(b, "s/mm**2"), direction=direction)
+
+
 def mr_state(volume: dicom.Volume) -> MrStateInput:
     """Times are milliseconds in DICOM. Geometry is the affine edge: none of it here."""
     kind = {"2D": MrAcquisitionKind.TWO_D, "3D": MrAcquisitionKind.THREE_D}.get(str(tag(volume, "MRAcquisitionType")))
@@ -374,7 +391,7 @@ def mr_state(volume: dicom.Volume) -> MrStateInput:
     echoes = {echo for _, echo in volume.channels}
     return MrStateInput(
         field_strength=qty(tag(volume, "MagneticFieldStrength"), "T"),
-        imaging_frequency=qty(tag(volume, "ImagingFrequency") or tag(volume, "TransmitterFrequency"), "MHz"),
+        imaging_frequency=frequency(tag(volume, "ImagingFrequency") or tag(volume, "TransmitterFrequency")),
         sequence=mr_sequence(volume),
         sequence_name=text(tag(volume, "PulseSequenceName") or tag(volume, "SequenceName")),
         acquisition=kind,
@@ -385,7 +402,11 @@ def mr_state(volume: dicom.Volume) -> MrStateInput:
         flip_angle=qty(tag(volume, "FlipAngle"), "deg"),
         phase_encoding=MrEncodingAxisInput(axis=phase) if phase else None,
         slice_encoding=MrEncodingAxisInput(axis="z") if kind == MrAcquisitionKind.TWO_D else None,
-        in_plane_acceleration=number(tag(volume, "ParallelReductionFactorInPlane")),
+        in_plane_acceleration=dicom.acceleration_of(volume.header),
+        # Several volumes: each one's anchor states its own.
+        diffusion=diffusion_input(volume.diffusion[0])
+        if len(volume.diffusion) == 1 and volume.diffusion[0] is not None
+        else None,
         devices=tag_devices(volume, MR_DEVICES),
     )
 
@@ -439,26 +460,17 @@ def origin_anchor(data: xr.DataArray, name: str) -> CoordinateAnchorInput:
 
 
 def diffusion_anchors(volume: dicom.Volume, data: xr.DataArray) -> list[CoordinateAnchorInput]:
-    """One anchor per diffusion-weighted volume; the direction goes from patient LPS to scanner RAS."""
+    """One anchor per diffusion-weighted volume of a series of them."""
     if "t" not in data.dims or modality(volume) != "MR":
         return []
-    anchors = []
-    for index, weighting in enumerate(volume.diffusion):
-        if weighting is None:
-            continue
-        b, vector = weighting
-        direction = None
-        if vector is not None and b > 0:
-            ras = LPS_TO_RAS @ np.asarray(vector, dtype=float)
-            length = float(np.linalg.norm(ras))
-            direction = tuple(float(v) for v in ras / length) if length > 0 else None
-        anchors.append(
-            CoordinateAnchorInput(
-                axis_anchors=(AxisAnchorInput(axis="t", value=index),),
-                mr=MrStateInput(diffusion=MrDiffusionInput(b_value=f"{b:g} s/mm**2", direction=direction)),
-            )
+    return [
+        CoordinateAnchorInput(
+            axis_anchors=(AxisAnchorInput(axis="t", value=index),),
+            mr=MrStateInput(diffusion=diffusion_input(weighting)),
         )
-    return anchors
+        for index, weighting in enumerate(volume.diffusion)
+        if weighting is not None
+    ]
 
 
 # ---------------------------------------------------------------------------

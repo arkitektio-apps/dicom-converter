@@ -4,6 +4,6 @@ import sys
 from pathlib import Path
 
 # The app is a module of the project, not of tests/: a test imports it from there.
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path[:0] = [str(Path(__file__).resolve().parent.parent), str(Path(__file__).resolve().parent)]
 
 pytest_plugins = ["arkitekt.testing"]

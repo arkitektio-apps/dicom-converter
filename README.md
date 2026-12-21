@@ -15,7 +15,8 @@ returns one dataset per series.
   three-plane localizer). A series that is not a regular stack is skipped with a warning.
 - **Axes**: `x` column, `y` row, `z` slice along the plane normal, sorted by position, not by
   file name. Echoes and value kinds (magnitude, phase) become `c`; repeats become `t`.
-  Siemens mosaics and enhanced multi-frame files are unpacked.
+  Siemens mosaics, UIH volumes tiled into one image and enhanced multi-frame files are unpacked.
+  JPEG, JPEG 2000 and RLE files are decoded.
 - **Values**: the rescale slope and intercept are applied (CT is in Hounsfield units), and
   the source file is then linked as `TRANSFORMED`.
 - **Placement**: an affine edge from the image position, orientation and slice step (a tilted
@@ -30,7 +31,8 @@ returns one dataset per series.
   as its own File and linked as the datasets' source. The original File is not deleted.
   - **Removed:** a conservative PS3.15 Basic Profile subset: patient, visit and results groups,
     every person name, institution, station, accession and request element, curves, overlays,
-    and private elements outside the vendor groups the reader needs (0019, 0029, 0043).
+    and every private element but the few that place or weight images (`KEPT_PRIVATE` in
+    `deid.py`). Where a kept vendor blob repeats a name or serial number, it is blanked.
   - **Kept:** sex, age, size and weight, and the dates.
   - **Replaced:** UIDs, consistently within one call. The specimen's name becomes the patient
     name and ID.
@@ -43,7 +45,7 @@ returns one dataset per series.
   voltage and current, exposure, kernel, pitch, gantry tilt, slice thickness, distances,
   CTDIvol. Scanner, coil and protocol tags ride along as device settings.
 - **Per channel / volume**: each echo's TE on its `c` anchor; each diffusion volume's b-value
-  and direction (scanner RAS) on its `t` anchor.
+  and direction (scanner RAS) on its `t` anchor, or on the whole dataset when it is one volume.
 - **Header**: the first file's standard tags as acquisition metadata. Patient, physician and
   institution tags, private tags and nested sequences are left out; `keep_identifying` keeps
   the named ones.
@@ -52,12 +54,22 @@ returns one dataset per series.
 
 - Phase-encoding polarity, readout time and slice timing are vendor-private: convert with
   dcm2niix and use the NIfTI converter with its sidecar when those matter.
-- GE diffusion directions are not in the patient frame and are left out (b-values are kept).
+- GE and classic Canon diffusion directions are left out (b-values are kept): GE's are not in the
+  patient frame, and which frame Canon's are in is not settled.
+- GE's delay between volumes is private: the repetition time is the tag's, without it.
+- Philips' acceleration factor is private and left out.
 - Philips values use the standard rescale (display values), not Philips' private scaling.
 - Irregular slice spacing is noted and placed at the mean step, not resampled.
 
 ## Checked against
 
-dcm2niix's reference outputs for the public `neurolabusc/dcm_qa*` sets (GE, Siemens classic
-and XA enhanced, Philips enhanced, Canon enhanced, CT with gantry tilt): same corners, same
-values.
+dcm2niix's reading of the public `neurolabusc/dcm_qa*` scans: GE, Siemens (mosaic, classic, XA
+enhanced), Philips, Canon, UIH, and CT with gantry tilt. Position, field strength, frequency, TR,
+TE, TI, flip angle, acceleration, phase encoding, b-values and directions, and the CT exposure.
+
+- `uv run pytest` checks one or more series per vendor, as sent and de-identified. The fixtures
+  hold the real headers with blank pixels (`tests/data`; the scans are BSD 2-Clause, (c) Chris
+  Rorden, `tests/make_fixtures.py` packs them).
+- `DCM_QA=/path/to/checkouts uv run pytest tests/test_reference.py` checks all 162 reference
+  images, voxels included.
+- Where the two differ on purpose, `KNOWN` in `tests/test_reference.py` says why.

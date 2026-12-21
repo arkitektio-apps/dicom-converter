@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import logging
 import math
+import re
+import struct
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -72,10 +74,27 @@ def private(ds: Any, group: int, element: int, kind: str) -> Any:
         try:
             if kind == "floats":
                 return list(np.frombuffer(value, dtype="<f8"))
+            if kind == "float32":
+                return float(np.frombuffer(value, dtype="<f4")[0])
             return value.decode("latin-1").strip("\x00 ")
-        except ValueError:
+        except (ValueError, IndexError):
             return None
     return value
+
+
+def acceleration_of(ds: Any) -> float | None:
+    """The in-plane parallel imaging factor: the standard tag, or where Siemens, UIH and GE put it."""
+    standard = number(find(ds, "ParallelReductionFactorInPlane"))
+    if standard is not None:
+        return standard
+    siemens = re.match(r"p(\d+)", str(private(ds, 0x0051, 0x1011, "text") or ""))
+    if siemens:
+        return float(siemens.group(1))
+    uih = re.match(r"F:([\d.]+)", str(private(ds, 0x0065, 0x100D, "text") or ""))
+    if uih:
+        return float(uih.group(1))
+    asset = number(private(ds, 0x0043, 0x1083, "text"))  # GE: the fraction acquired, per direction
+    return round(1 / asset, 2) if asset else None
 
 
 KINDS = {
@@ -106,7 +125,7 @@ class Frame:
 
     path: str
     index: int | None  # frame of a multi-frame file, tile of a mosaic, None for a plain slice
-    mosaic: int  # tiles per side, 0 when not a mosaic
+    tiles: tuple[int, int] | None  # (rows, columns) of tiles in a mosaic, None for any other image
     position: tuple[float, float, float]
     kind: str
     echo_time: float | None
@@ -176,6 +195,19 @@ def diffusion_of(ds: Any, frame: int | None) -> tuple[float | None, tuple[float,
     if b is None:  # Siemens
         b = number(private(ds, 0x0019, 0x100C, "text"))
         vector = private(ds, 0x0019, 0x100E, "floats")
+    if b is None:
+        b, vector = csa_diffusion(ds)
+    if b is None:  # Philips; "I" is isotropic, a trace image: no direction
+        b = number(private(ds, 0x2001, 0x1003, "float32"))
+        parts = [number(private(ds, 0x2005, element, "float32")) for element in (0x10B0, 0x10B1, 0x10B2)]
+        if str(private(ds, 0x2001, 0x1004, "text")) != "I" and None not in parts and any(parts):
+            vector = parts
+    if b is None:  # UIH: the direction is along the image's own axes
+        b = number(private(ds, 0x0065, 0x1009, "floats"))
+        vector = private(ds, 0x0065, 0x1037, "floats")
+        if vector is not None and len(vector) == 3:
+            row, column, *_ = geometry(ds)
+            vector = list(np.stack([row, column, np.cross(row, column)], axis=1) @ np.asarray(vector, dtype=float))
     if b is None and (0x0043, 0x1039) in ds:  # GE: no patient-frame direction
         b = number(private(ds, 0x0043, 0x1039, "text"))
         b = b % 100000 if b is not None else None
@@ -183,6 +215,51 @@ def diffusion_of(ds: Any, frame: int | None) -> tuple[float | None, tuple[float,
     if vector is not None and len(vector) == 3:
         return b, (float(vector[0]), float(vector[1]), float(vector[2]))
     return b, None
+
+
+def csa_diffusion(ds: Any) -> tuple[float | None, list[float] | None]:
+    """Older Siemens files say the b-value in their CSA header only."""
+    if (0x0029, 0x1010) not in ds:
+        return None, None
+    from nibabel.nicom import csareader
+
+    try:
+        csa = csareader.get_csa_header(ds, "image")
+        if csa is None:
+            return None, None
+        return number(csareader.get_scalar(csa, "B_value")), csareader.get_vector(csa, "DiffusionGradientDirection", 3)
+    except (csareader.CSAReadError, struct.error, KeyError, ValueError, TypeError):
+        return None, None
+
+
+def uih_tiles(ds: Any) -> list[Frame] | None:
+    """A UIH volume packed into one image ("VFRAME"): its private sequence places every tile."""
+    if "VFRAME" not in [str(v) for v in ds.get("ImageType", [])]:
+        return None
+    if (0x0065, 0x1051) not in ds:
+        raise ValueError("a UIH volume in one image, without the sequence that places its slices")
+    slices = list(ds[0x0065, 0x1051].value)
+    columns = math.ceil(math.sqrt(len(slices)))
+    rows = math.ceil(len(slices) / columns)
+    if ds.Rows % rows or ds.Columns % columns:
+        raise ValueError(f"a UIH volume of {len(slices)} slices does not tile {ds.Rows} x {ds.Columns}")
+    b, vector = diffusion_of(ds, None)
+    return [
+        Frame(
+            path=ds.filename,
+            index=k,
+            tiles=(rows, columns),
+            position=tuple(float(v) for v in item.ImagePositionPatient),
+            kind=kind_of(ds.get("ImageType")),
+            echo_time=number(ds.get("EchoTime")),
+            b_value=b,
+            b_vector=vector,
+            order=(number(ds.get("AcquisitionNumber")) or 0.0, number(ds.get("InstanceNumber")) or 0.0),
+            slope=number(ds.get("RescaleSlope")) or 1.0,
+            intercept=number(ds.get("RescaleIntercept")) or 0.0,
+        )
+        for k, item in enumerate(slices)
+    ]
 
 
 def mosaic_frames(ds: Any) -> list[Frame] | None:
@@ -203,7 +280,7 @@ def mosaic_frames(ds: Any) -> list[Frame] | None:
         Frame(
             path=ds.filename,
             index=k,
-            mosaic=int(wrapper.mosaic_size),
+            tiles=(int(wrapper.mosaic_size), int(wrapper.mosaic_size)),
             position=tuple(origin + k * step),
             kind=kind_of(ds.get("ImageType")),
             echo_time=number(ds.get("EchoTime")),
@@ -218,7 +295,7 @@ def mosaic_frames(ds: Any) -> list[Frame] | None:
 
 
 def frames_of(ds: Any) -> list[Frame]:
-    tiles = mosaic_frames(ds)
+    tiles = uih_tiles(ds) or mosaic_frames(ds)
     if tiles is not None:
         return tiles
     if "PerFrameFunctionalGroupsSequence" in ds:
@@ -233,7 +310,7 @@ def frames_of(ds: Any) -> list[Frame]:
                 Frame(
                     path=ds.filename,
                     index=index,
-                    mosaic=0,
+                    tiles=None,
                     position=tuple(float(v) for v in position),
                     kind=kind_of(functional(ds, index, "MRImageFrameTypeSequence", "FrameType") or ds.get("ImageType")),
                     echo_time=number(functional(ds, index, "MREchoSequence", "EffectiveEchoTime")),
@@ -252,7 +329,7 @@ def frames_of(ds: Any) -> list[Frame]:
         Frame(
             path=ds.filename,
             index=None,
-            mosaic=0,
+            tiles=None,
             # No position at all (a secondary capture): stacked by instance number.
             position=tuple(float(v) for v in position)
             if position is not None
@@ -305,10 +382,10 @@ class _Pixels:
             self._path = frame.path
         array = self._array
         assert array is not None
-        if frame.mosaic:
+        if frame.tiles:
             assert frame.index is not None
-            rows, columns = array.shape[0] // frame.mosaic, array.shape[1] // frame.mosaic
-            r, c = divmod(frame.index, frame.mosaic)
+            rows, columns = array.shape[0] // frame.tiles[0], array.shape[1] // frame.tiles[1]
+            r, c = divmod(frame.index, frame.tiles[1])
             return array[r * rows : (r + 1) * rows, c * columns : (c + 1) * columns]
         return array if frame.index is None or array.ndim == 2 else array[frame.index]
 
@@ -400,6 +477,7 @@ def build_volume(headers: Sequence[Any]) -> Volume:
         rescaled=scaled,
         rgb=rgb,
         positioned=ds.get("ImagePositionPatient") is not None
+        or reference[0].tiles is not None
         or functional(ds, 0, "PlanePositionSequence", "ImagePositionPatient") is not None,
         files=len(headers),
         notes=notes,

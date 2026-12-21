@@ -11,6 +11,7 @@ dependencies = [
     "mikro>=16.2.0",
     "nibabel>=5.3",
     "pydicom>=3.0",
+    "python-gdcm>=3.0.24",
     "numpy>=2.5.4",
     "xarray>=2026.9.0",
     "zarr>=3.0",

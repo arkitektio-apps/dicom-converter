@@ -1,8 +1,13 @@
 """Offline checks for what would go wrong silently: slices stacked in file order, a rescale
 dropped, and a patient-frame affine landing transposed or unflipped in the world."""
 
+import json
+from types import SimpleNamespace
+
 import numpy as np
 import pydicom
+import reference
+from pydicom.data import get_testdata_file
 from pydicom.dataset import FileMetaDataset
 from pydicom.uid import CTImageStorage, ExplicitVRLittleEndian, generate_uid
 
@@ -55,3 +60,29 @@ def test_slices_stack_by_position_are_rescaled_and_land_in_ras(tmp_path):
     got = matrix[:, :3] @ np.array([2.0, 1.0, 2.0]) + matrix[:, 3]
     # LPS (10 + 2 * 0.25, 20 + 1 * 0.5, 6) is RAS (-10.5, -20.5, 6).
     assert np.allclose(got, [6.0, -20.5, -10.5])
+
+
+def test_text_in_a_header_stays_text(tmp_path):
+    """A time of 083015 is not 83015, and a serial number of digits is no quantity."""
+    write_slice(tmp_path / "a.dcm", generate_uid(), 0.0, 1000)
+    ds = pydicom.dcmread(tmp_path / "a.dcm")
+    ds.StudyTime, ds.DeviceSerialNumber, ds.SoftwareVersions, ds.KVP = "083015", "0012", "15", 120
+    ds.save_as(tmp_path / "a.dcm")
+    [volume], _ = reference.read([str(tmp_path / "a.dcm")])
+
+    header = json.loads(M.header_json(volume, SimpleNamespace(name="a.dcm", id="1"), False))["header"]
+    assert (header["StudyTime"], header["DeviceSerialNumber"], header["KVP"]) == ("083015", "0012", 120)
+    scanner = next(d for d in M.ct_state(volume).devices if d.label == "scanner")
+    assert {s.name: s.text for s in scanner.settings} == {"DeviceSerialNumber": "0012", "SoftwareVersions": "15"}
+
+
+def test_a_compressed_file_reads_like_the_plain_one():
+    """Archives send JPEG 2000 and lossless JPEG; without a decoder the series was skipped."""
+    plain, *compressed = (
+        reference.read([get_testdata_file(name)])
+        for name in ("MR_small.dcm", "MR_small_jp2klossless.dcm", "MR_small_jpeg_ls_lossless.dcm", "MR_small_RLE.dcm")
+    )
+    assert not plain[1]
+    for volumes, lost in compressed:
+        assert not lost
+        assert np.array_equal(volumes[0].data, plain[0][0].data)

@@ -20,8 +20,19 @@ from pydicom.dataset import Dataset
 from pydicom.errors import InvalidDicomError
 from pydicom.multival import MultiValue
 
-#: Private groups with vendor elements the reader needs: Siemens diffusion and CSA (mosaics), GE.
-KEPT_PRIVATE_GROUPS = frozenset({0x0019, 0x0029, 0x0043})
+#: The private elements the reader needs, by group. Nothing else private is kept: vendors repeat
+#: names, serial numbers and study numbers in theirs.
+KEPT_PRIVATE: dict[int, frozenset[int]] = {
+    0x0019: frozenset({0x100C, 0x100E}),  # Siemens: b-value, direction
+    0x0029: frozenset({0x1010}),  # Siemens: CSA image header (mosaics)
+    0x0043: frozenset({0x1039, 0x1083}),  # GE: b-value, acceleration
+    0x0051: frozenset({0x1011}),  # Siemens: acceleration
+    0x0065: frozenset({0x1009, 0x100D, 0x1037, 0x1051}),  # UIH: b-value, acceleration, direction, tiled slices
+    0x2001: frozenset({0x1003, 0x1004}),  # Philips: b-value, its kind
+    0x2005: frozenset({0x10B0, 0x10B1, 0x10B2}),  # Philips: direction
+}
+#: What the header itself says identifies, blanked where a kept vendor blob repeats it.
+REPEATED = ("PatientName", "PatientID", "DeviceSerialNumber", "StationName", "InstitutionName", "AccessionNumber")
 #: Whole groups about the patient, the visit or the results.
 REMOVED_GROUPS = frozenset({0x0010, 0x0032, 0x0038, 0x4008})
 #: Patient elements the analysis needs that identify no one.
@@ -43,10 +54,13 @@ REMOVED = frozenset(
     }
 )  # fmt: skip
 SECONDARY_CAPTURE = "1.2.840.10008.5.1.4.1.1.7"
-METHOD = (
-    "dicom-converter: PS3.15 Basic Profile subset; dates retained; UIDs remapped; "
-    "private groups 0019/0029/0043 retained; pixels unchanged"
-)
+#: One value per statement: a LO value holds 64 characters.
+METHOD = [
+    "dicom-converter: PS3.15 Basic Profile subset",
+    "Dates retained; UIDs remapped",
+    "Private elements removed but those that place or weight images",
+    "Pixels unchanged",
+]
 
 
 @dataclass
@@ -72,13 +86,27 @@ class _Remap:
         return self.uids[uid]
 
 
-def scrub(ds: Dataset, remap: _Remap) -> None:
+def repeated(ds: Dataset) -> list[bytes]:
+    """The identifying values of a file, as a vendor blob would repeat them. Short ones match by chance."""
+    values = [str(ds.get(keyword) or "").strip().encode("latin-1", "ignore") for keyword in REPEATED]
+    return sorted({value for value in values if len(value) > 3}, key=len, reverse=True)
+
+
+def scrub(ds: Dataset, remap: _Remap, blank: Sequence[bytes] = ()) -> None:
     """Removes identifying elements and remaps UIDs in place, sequences included."""
     for element in list(ds):
         tag = element.tag
         if tag.is_private:
-            if tag.group not in KEPT_PRIVATE_GROUPS or element.VR == "PN":
+            kept = KEPT_PRIVATE.get(tag.group, frozenset())
+            # An element under 0x100 names the vendor whose block this is.
+            if element.VR == "PN" or not kept or (tag.element > 0xFF and tag.element not in kept):
                 del ds[tag]
+            elif element.VR == "SQ":
+                for item in element.value:
+                    scrub(item, remap, blank)
+            elif isinstance(element.value, bytes):
+                for value in blank:
+                    element.value = element.value.replace(value, b"X" * len(value))
             continue
         if (
             (tag.group in REMOVED_GROUPS and element.keyword not in KEPT_PATIENT)
@@ -94,7 +122,7 @@ def scrub(ds: Dataset, remap: _Remap) -> None:
             )
         elif element.VR == "SQ":
             for item in element.value:
-                scrub(item, remap)
+                scrub(item, remap, blank)
 
 
 def refusal(ds: Dataset) -> str | None:
@@ -126,7 +154,7 @@ def deidentify(paths: Sequence[str], out: str, patient: str = "") -> Deidentifie
         if reason := refusal(ds):
             result.skipped.append(f"{ds.get('SeriesDescription', '?')}: {reason}")
             continue
-        scrub(ds, remap)
+        scrub(ds, remap, repeated(ds))
         if getattr(ds, "file_meta", None) is not None:
             scrub(ds.file_meta, remap)
         ds.PatientName = patient
