@@ -68,7 +68,7 @@ from quantity import field_strength, qty
 logger = logging.getLogger(__name__)
 
 # The version of the app. A release is the commit tagged with it (v1.2.3).
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 app = App(
     "dicom-converter",
