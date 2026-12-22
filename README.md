@@ -44,6 +44,14 @@ returns one dataset per series.
   strength, sequence, TR, TE, TI, flip angle, phase encoding axis, acceleration. CT: tube
   voltage and current, exposure, kernel, pitch, gantry tilt, slice thickness, distances,
   CTDIvol. Scanner, coil and protocol tags ride along as device settings.
+- **Hardware** (MR, `hardware.py`): one scanner per study in typed parts (system, magnet, every
+  coil its series used), stored once by its content. Each series says which coils it used, and
+  each step of its pulse train names the coil that did it.
+- **Pulse train** (MR, `pulse_train.py`): what was done to the spins, in order: preparation
+  (inversion, fat suppression, ...), excitation, diffusion, refocusing, one readout per echo,
+  spoiling. Read from the enhanced tags, or from DICOM's own codes in classic files. A step no
+  tag states is marked inferred (a spin echo's refocusing pulse, an inversion known by its time
+  only); a preparation is listed as not used only where the header says so.
 - **Per channel / volume**: each echo's TE on its `c` anchor; each diffusion volume's b-value
   and direction (scanner RAS) on its `t` anchor, or on the whole dataset when it is one volume.
 - **Header**: the first file's standard tags as acquisition metadata. Patient, physician and

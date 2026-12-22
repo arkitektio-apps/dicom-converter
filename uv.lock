@@ -314,7 +314,7 @@ wheels = [
 
 [[package]]
 name = "arkitekt-spec"
-version = "14.11.0"
+version = "14.12.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -324,9 +324,14 @@ dependencies = [
     { name = "pydantic" },
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ca/e1/744c0a7c600d8966cadaf3f52136b7167248b9502d37f307ed405743d916/arkitekt_spec-14.11.0.tar.gz", hash = "sha256:72bd890526382edd9cacf52f8aa2e4b54167bea64254928bb622c85212f60b13", size = 441181, upload-time = "2026-12-17T23:38:51.325Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2e/ab/700d62087389d7b41d5131c09fbf45e27f64acf34adde889efffa16b6d80/arkitekt_spec-14.12.2.tar.gz", hash = "sha256:855251fdfca280986f6fc79f20fa9551ead499d7c87a4119d77387fcbaf1fbd6", size = 445288, upload-time = "2026-12-21T21:03:34.22Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0e/b4/92018aa6ff92ccc549b9f69c63e84cb3ece173729b923ea0b86963d01ef4/arkitekt_spec-14.11.0-py3-none-any.whl", hash = "sha256:6ab3883a0caacf1d95fc9d325712ca758c555496fa5b741e0b31f13ba0974d43", size = 504064, upload-time = "2026-12-17T23:38:50.065Z" },
+    { url = "https://files.pythonhosted.org/packages/14/be/2e4c2259ba7470ef3422b00bdb31a5a636bd684145a873eccf33c33dba1c/arkitekt_spec-14.12.2-py3-none-any.whl", hash = "sha256:8ed46f48532f1cb187b7408ec9639526c42a2363e288642bc4aaf7244efd9ecb", size = 508563, upload-time = "2026-12-21T21:03:32.638Z" },
+]
+
+[package.optional-dependencies]
+vouch = [
+    { name = "cryptography" },
 ]
 
 [[package]]
@@ -581,7 +586,7 @@ requires-dist = [
     { name = "arkitekt", extras = ["all"], specifier = ">=19.9.0" },
     { name = "dask", extras = ["array"], specifier = ">=2026.8.0" },
     { name = "kanne", specifier = ">=2.7.0" },
-    { name = "mikro", specifier = ">=16.2.0" },
+    { name = "mikro", specifier = ">=16.5.0" },
     { name = "nibabel", specifier = ">=5.3" },
     { name = "numpy", specifier = ">=2.5.4" },
     { name = "pydicom", specifier = ">=3.0" },
@@ -1085,10 +1090,10 @@ wheels = [
 
 [[package]]
 name = "mikro"
-version = "16.2.0"
+version = "16.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "arkitekt-spec" },
+    { name = "arkitekt-spec", extra = ["vouch"] },
     { name = "dask" },
     { name = "fakts" },
     { name = "kanne" },
@@ -1100,9 +1105,9 @@ dependencies = [
     { name = "websockets" },
     { name = "zarr" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/16/dd/1ad4ef5143459a5ad0a5345aff02d6c5406aac9a020e16d82ca66225a08f/mikro-16.2.0.tar.gz", hash = "sha256:bc288ff2b83e926168481e2817da5db02efd1e8d179a671a5190110f62addc39", size = 787310, upload-time = "2026-12-17T10:24:43.849Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d3/f0/3ce32a418a4bcde752b600ebbb98e6d97a7c98de16353841763f75d9604f/mikro-16.5.0.tar.gz", hash = "sha256:731bb57192c6516c4c1a78937dd5a2db5a2daeafceffa5f60eff470d1a827d65", size = 809097, upload-time = "2026-12-21T23:56:12.541Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/99/ac/b0c9ce1c7b3134f6e36e98c039fe9f86204988dc3f76c2a48814093e7547/mikro-16.2.0-py3-none-any.whl", hash = "sha256:2f2b357baf6ccd864d13a34321130df2bb19c87fbccadc75e01adb917551d7cd", size = 810074, upload-time = "2026-12-17T10:24:42.489Z" },
+    { url = "https://files.pythonhosted.org/packages/5c/a7/eca12ced600bc56bb16c6128bff19753034420fb3cbd0538f09d853de9e2/mikro-16.5.0-py3-none-any.whl", hash = "sha256:645436d465f6efb4fe046443b948b45c060524d0993e997ac15f065d7ac93df2", size = 832425, upload-time = "2026-12-21T23:56:11.258Z" },
 ]
 
 [[package]]

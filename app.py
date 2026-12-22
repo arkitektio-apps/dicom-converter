@@ -60,7 +60,10 @@ from mikro.pyramid import axes_for
 import deid
 import dicom
 from converter_metadata import device, devices, setting, text
+from hardware import engaged, scanner
 from logos import declare_logos, logo_of
+from pulse_train import nucleus, pulse_train
+from quantity import field_strength, qty
 
 logger = logging.getLogger(__name__)
 
@@ -123,11 +126,9 @@ SEQUENCES = {
 SCANNER = ("Manufacturer", "ManufacturerModelName", "DeviceSerialNumber", "SoftwareVersions", "StationName")
 MR_DEVICES = {
     "scanner": SCANNER,
-    "receive coil": ("ReceiveCoilName",),
-    "transmit coil": ("TransmitCoilName",),
     "sequence": (
-        "ProtocolName", "SequenceVariant", "ScanOptions", "PixelBandwidth", "EchoTrainLength",
-        "NumberOfAverages", "PercentSampling", "PercentPhaseFieldOfView", "SAR",
+        # What these codes mean is in the pulse train; the vendors' own are only here.
+        "ProtocolName", "SequenceVariant", "ScanOptions", "PercentSampling", "PercentPhaseFieldOfView", "SAR",
     ),
 }  # fmt: skip
 CT_DEVICES = {
@@ -147,12 +148,6 @@ CT_DEVICES = {
 
 def number(value: Any) -> float | None:
     return dicom.number(value)
-
-
-def qty(value: Any, symbol: str) -> str | None:
-    magnitude = number(value)
-    # 15 digits: `:g` alone keeps six, and a scanner frequency has nine.
-    return None if magnitude is None else f"{magnitude:.15g} {symbol}"
 
 
 def frequency(value: Any) -> str | None:
@@ -383,14 +378,20 @@ def diffusion_input(weighting: tuple[float, tuple[float, float, float] | None]) 
     return MrDiffusionInput(b_value=qty(b, "s/mm**2"), direction=direction)
 
 
-def mr_state(volume: dicom.Volume) -> MrStateInput:
-    """Times are milliseconds in DICOM. Geometry is the affine edge: none of it here."""
+def mr_state(volume: dicom.Volume, study: Sequence[dicom.Volume] = ()) -> MrStateInput:
+    """Times are milliseconds in DICOM. Geometry is the affine edge: none of it here.
+
+    ``study``: every series converted with this one, for the scanner they share."""
     kind = {"2D": MrAcquisitionKind.TWO_D, "3D": MrAcquisitionKind.THREE_D}.get(str(tag(volume, "MRAcquisitionType")))
     # ROW: phase encoding runs along a row, which is the x axis. The tags carry no polarity.
     phase = {"ROW": "x", "COL": "y", "COLUMN": "y"}.get(str(tag(volume, "InPlanePhaseEncodingDirection")))
     echoes = {echo for _, echo in volume.channels}
     return MrStateInput(
-        field_strength=qty(tag(volume, "MagneticFieldStrength"), "T"),
+        hardware=scanner(volume, study or [volume]),
+        components=engaged(volume),
+        field_strength=field_strength(volume),
+        nucleus=nucleus(volume),
+        pulse_train=pulse_train(volume),
         imaging_frequency=frequency(tag(volume, "ImagingFrequency") or tag(volume, "TransmitterFrequency")),
         sequence=mr_sequence(volume),
         sequence_name=text(tag(volume, "PulseSequenceName") or tag(volume, "SequenceName")),
@@ -441,13 +442,15 @@ def modality(volume: dicom.Volume) -> str:
 # ---------------------------------------------------------------------------
 
 
-def acquisition_anchor(volume: dicom.Volume, file: File, identifying: bool = False) -> CoordinateAnchorInput:
+def acquisition_anchor(
+    volume: dicom.Volume, file: File, identifying: bool = False, study: Sequence[dicom.Volume] = ()
+) -> CoordinateAnchorInput:
     """True of the whole dataset, so pinned to nothing."""
     kind = modality(volume)
     return CoordinateAnchorInput(
         axis_anchors=(),
         acquisition_metadata=AcquisitionMetadataInput(metadata_string=header_json(volume, file, identifying)),
-        mr=mr_state(volume) if kind == "MR" else None,
+        mr=mr_state(volume, study) if kind == "MR" else None,
         ct=ct_state(volume) if kind == "CT" else None,
     )
 
@@ -771,7 +774,7 @@ def convert_dicom_to_datasets(
             name=name,
             axes=axes_for(data, long_names=AXIS_LONG_NAMES),
             anchors=[
-                acquisition_anchor(volume, source, keep_identifying),
+                acquisition_anchor(volume, source, keep_identifying, volumes),
                 origin_anchor(data, name),
                 *channel_anchors(volume, specs),
                 *diffusion_anchors(volume, data),

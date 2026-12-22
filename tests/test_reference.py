@@ -18,6 +18,7 @@ import pydicom
 import pytest
 import reference as R
 
+import app as M
 import deid
 import dicom
 
@@ -121,3 +122,21 @@ def test_every_series_of_the_checkouts(checkout: str) -> None:
         if KNOWN.get(r["name"]) != "no volume lies" and (differs := R.voxels_differ(r, volumes))
     ]
     assert said == []
+
+
+def test_a_study_is_one_scanner_and_each_series_says_its_coils(tmp_path: Path) -> None:
+    """Swapping the coil must not make another scanner, and every step's coil must be a part of it."""
+    with tarfile.open(DATA / "siemens-echoes.tar.xz") as archive:
+        archive.extractall(tmp_path, filter="data")
+    volumes, _ = R.read(sorted(str(path) for path in tmp_path.iterdir()))
+    for index, volume in enumerate(volumes):
+        volume.header.ReceiveCoilName, volume.header.TransmitCoilName = f"Head {index}", "Body"
+    states = [M.mr_state(volume, volumes) for volume in volumes]
+    assert len(states) > 1
+    assert all(state.hardware == states[0].hardware for state in states)
+    parts = {part.id for part in states[0].hardware.components}
+    for index, state in enumerate(states):
+        assert {c.component for c in state.components} == {"coil-body", f"coil-head-{index}"}
+        named = {step.kind: step.component for step in state.pulse_train.steps}
+        assert (named["EXCITE"], named["READ"]) == ("coil-body", f"coil-head-{index}")
+        assert parts >= set(named.values()) - {None}

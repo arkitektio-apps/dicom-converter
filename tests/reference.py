@@ -36,6 +36,8 @@ SIDECAR = sorted(
     | {
         "Modality", "Manufacturer", "SeriesNumber", "SeriesDescription", "EchoTime", "ConvolutionKernel",
         "MRAcquisitionType", "InPlanePhaseEncodingDirectionDICOM", "ParallelReductionFactorInPlane",
+        "PixelBandwidth", "EchoTrainLength", "NumberOfAverages", "PartialFourier", "SpoilingState", "MTState",
+        "PulseSequenceType",
     }
 )  # fmt: skip
 #: MHz per tesla for hydrogen: a frequency in the wrong unit is nowhere near it.
@@ -172,8 +174,35 @@ def disagreements(reference: dict[str, Any], volume: dicom.Volume) -> list[str]:
         if not any(e is not None and math.isclose(e, said["EchoTime"] * 1000, rel_tol=1e-4) for e in echoes):
             out.append(f"echo_time: {echoes} ms, not {said['EchoTime'] * 1000:g}")
 
+    out.extend(train_disagreements(said, state))
     if "bval" in reference:
         out.extend(diffusion_disagreements(reference, volume, corner))
+    return out
+
+
+def train_disagreements(said: dict[str, Any], state: Any) -> list[str]:
+    """The pulse train against what dcm2niix says of the sequence."""
+    train, out = state.pulse_train, []
+    steps = {kind: [s for s in train.steps if s.kind == kind] for kind in ("PREPARE", "REFOCUS", "READ", "SPOIL")}
+    for read in steps["READ"]:
+        # Philips rounds its own tag to whole hertz.
+        bandwidth = amount(read.pixel_bandwidth, "Hz")
+        if "PixelBandwidth" in said and not math.isclose(bandwidth or 0, said["PixelBandwidth"], rel_tol=2e-3):
+            out.append(f"pixel_bandwidth: {bandwidth} Hz, not {said['PixelBandwidth']}")
+        if "EchoTrainLength" in said and read.echo_train_length != said["EchoTrainLength"]:
+            out.append(f"echo_train_length: {read.echo_train_length}, not {said['EchoTrainLength']}")
+        if said.get("PartialFourier", 1) < 1 and read.partial_fourier is False:
+            out.append("partial_fourier: said not to be, and it is")
+    if "NumberOfAverages" in said and train.averages != said["NumberOfAverages"]:
+        out.append(f"averages: {train.averages}, not {said['NumberOfAverages']}")
+    if said.get("SpoilingState") is not None and bool(steps["SPOIL"]) != said["SpoilingState"]:
+        out.append(f"spoiling: {bool(steps['SPOIL'])}, not {said['SpoilingState']}")
+    transfer = any(s.preparation.value == "MAGNETIZATION_TRANSFER" for s in steps["PREPARE"])
+    if said.get("MTState") is not None and transfer != said["MTState"]:
+        out.append(f"magnetization transfer: {transfer}, not {said['MTState']}")
+    sequence = said.get("PulseSequenceType", "")
+    if ("Spin Echo" in sequence or "Gradient Echo" in sequence) and bool(steps["REFOCUS"]) != ("Spin Echo" in sequence):
+        out.append(f"refocusing: {bool(steps['REFOCUS'])}, but it is a {sequence}")
     return out
 
 
