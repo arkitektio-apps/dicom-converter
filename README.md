@@ -60,8 +60,12 @@ returns one dataset per series.
   - **Per volume or slice**: b-values and directions (scanner RAS) are lists over `t`; a tube
     current that follows the body is one over `z`.
   - What no tag states is left out: a spin echo's refocusing pulse, the order lines were read in.
-- **What the scanner says of itself** (`stated`): what it calls the sequence, its family and
-  options, SAR, B1 rms, dB/dt; the CT's dose index, dose-length product, tube charge.
+- **What the settings came to** (`stated`): a header has results more often than settings. They
+  stand where they hold: flip angle, slice thickness and multiband on the excitation, b-values and
+  velocity encoding on their gradients, the bandwidth on the read. Of the whole recording are what
+  the scanner calls the sequence, its family and options, trajectory, SAR, B1 rms, dB/dt; the CT's
+  pitch, collimation, dose index, dose-length product, tube charge.
+- **A contrast agent** is a fact about the patient, not the scanner: it is only in the header.
 - **What values are** (each channel's anchor): magnitude, phase, real, imaginary, a field map, or
   attenuation in Hounsfield units.
 - **Header**: the first file's standard tags as acquisition metadata. Patient, physician and

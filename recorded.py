@@ -23,6 +23,8 @@ from mikro.api.schema import (
     BlockInput,
     BlockOrder,
     ChangerSlotInput,
+    ClaimInput,
+    ClaimKind,
     Combination,
     ConstantValueInput,
     HoldInput,
@@ -57,7 +59,8 @@ SUM, MEAN = Combination.SUM, Combination.MEAN
 MAX_LISTED = 1000
 
 Value = Any  # one of mikro's axis values
-Fields = dict[str, Any]  # a part's settings: name → value; "named" → {name: value}
+Fields = dict[str, Any]  # a part's settings: name → value; "named" → {name: value};
+#                          and "stated" → {kind: claim}, what the file says they came to
 Set = dict[str, Fields]  # part id → its settings
 Block = LoopInput | HoldInput | ReadInput | RoutineInput | BlockInput
 
@@ -129,6 +132,12 @@ def word(text: str | None) -> Value:
     return ConstantValueInput(text=text) if text else None
 
 
+def claim(kind: ClaimKind, value: Any, of: str | None = None) -> Fields:
+    """What the file says a part's settings came to, to add to them; empty where it does not."""
+    said = constant(value)
+    return {} if said is None else {"stated": {kind.value: ClaimInput(kind=kind, value=said, of=of)}}
+
+
 def linear(axis: str, start: str, step: str) -> Value:
     return LinearValueInput(axis=axis, start=start, step=step)
 
@@ -184,7 +193,9 @@ class PathBuilder:
     ) -> str:
         """An element, and how it was set; what is None was not said."""
         self.elements.append(element)
+        stated = settings.pop("stated", None)
         own = {k: constant(v) for k, v in settings.items() if v is not None}
+        own |= {"stated": stated} if stated else {}
         kept = {k: constant(v) for k, v in (named or {}).items() if v is not None}
         self.set[element.id] = own | ({"named": kept} if kept else {})
         return element.id
@@ -431,13 +442,22 @@ def settings(
     for part, fields in set_.items():
         if not fields and kinds[part] not in bare:
             continue
-        own = {name: value for name, value in fields.items() if name != "named"}
+        own = {n: value for n, value in fields.items() if n not in ("named", "stated")}
         named = tuple(
             NamedSettingInput(name=name, value=value)
             for name, value in fields.get("named", {}).items()
         )
         out.append(_SETTINGS[kinds[part]](part=part, named=named or None, **own))
     return tuple(out)
+
+
+def claims(set_: Set) -> tuple[ClaimInput, ...]:
+    """A block's `stated`: what the settings of the parts it holds came to."""
+    return tuple(
+        one.model_copy(update={"part": part})
+        for part, fields in set_.items()
+        for one in fields.get("stated", {}).values()
+    )
 
 
 # ---- Blocks ----
@@ -470,7 +490,7 @@ def around(
     held = settings(set_, kinds)
     if not held:
         return grouped(do, how, **more)
-    return HoldInput(settings=held, **_do(do, how), **more)
+    return HoldInput(settings=held, stated=claims(set_) or None, **_do(do, how), **more)
 
 
 def repeated(

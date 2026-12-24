@@ -105,7 +105,11 @@ class Told:
         return next((block.kernel for block in self.blocks if block.kind == "RECONSTRUCTION"), None)
 
     def claim(self, kind: str, of: str | None = None) -> Any:
-        return next((c.value for c in self.how.stated or () if c.kind.value == kind and c.of == of), None)
+        """What was stated of the whole recording, or of any hold or read in it."""
+        everywhere = [*(self.how.stated or ())]
+        for block in self.blocks:
+            everywhere += getattr(block, "stated", None) or ()
+        return next((c.value for c in everywhere if c.kind.value == kind and c.of == of), None)
 
     def said(self, kind: str, of: str | None = None) -> str:
         value = self.claim(kind, of)
@@ -212,7 +216,7 @@ def told(asked: str, unit: str, by: Told) -> list[float | None]:
         return [-t for hold in by.holds("INVERSION") for t in amounts(hold.at, unit) if t is not None]
     if asked == "exposure_time":
         return amounts(by.held("exposure_time") or next((read.duration for read in by.reads()), None), unit)
-    if asked in ("tube_charge", "slice_thickness"):
+    if asked in ("tube_charge", "slice_thickness", "flip_angle"):
         return amounts(by.claim(asked.upper()), unit)
     return amounts(by.held(asked), unit)
 
@@ -284,7 +288,7 @@ def slice_disagreements(said: dict[str, Any], by: Told) -> list[str]:
         elif len(ours) != len(theirs) or not any(np.allclose(ours, one, atol=0.016) for one in (theirs, theirs[::-1])):
             out.append(f"slice times: {np.round(ours, 3).tolist()}, not {np.round(theirs, 3).tolist()}")
     if "MultibandAccelerationFactor" in said:
-        ours = amounts(by.held("multiband_factor"))
+        ours = amounts(by.claim("MULTIBAND_FACTOR"))
         if ours != [said["MultibandAccelerationFactor"]]:
             out.append(f"multiband: {ours}, not {said['MultibandAccelerationFactor']}")
     return out
@@ -294,7 +298,7 @@ def train_disagreements(said: dict[str, Any], by: Told) -> list[str]:
     """One repetition against what dcm2niix says of the sequence."""
     out = []
     # Philips rounds its own tag to whole hertz.
-    [bandwidth] = amounts(by.held("pixel_bandwidth"), "Hz") or [None]
+    [bandwidth] = amounts(by.claim("PIXEL_BANDWIDTH"), "Hz") or [None]
     if "PixelBandwidth" in said and not math.isclose(bandwidth or 0, said["PixelBandwidth"], rel_tol=2e-3):
         out.append(f"pixel_bandwidth: {bandwidth} Hz, not {said['PixelBandwidth']}")
     if "EchoTrainLength" in said and amounts(by.held("echo_train_length")) != [said["EchoTrainLength"]]:
@@ -326,7 +330,7 @@ def diffusion_disagreements(reference: dict[str, Any], volume: dicom.Volume, by:
     times = volume.data.shape[0]
 
     def each(name: str, unit: str | None = None) -> list[float | None]:
-        values = amounts(by.held(name), unit) or [None]
+        values = amounts(by.claim("B_VALUE") if name == "b_value" else by.held(name), unit) or [None]
         return values if len(values) == times else values * times
 
     along = zip(each("direction_x"), each("direction_y"), each("direction_z"))

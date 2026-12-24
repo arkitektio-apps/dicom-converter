@@ -92,7 +92,6 @@ def recorded(volume: dicom.Volume, study: Sequence[dicom.Volume] = ()) -> Record
             MrInstrumentInput(
                 mr=MrRecordingInput(
                     hardware=scanner(volume, study or [volume]),
-                    contrast_agent=_text(volume, "ContrastBolusAgent"),
                 )
             ),
             # A colour map drawn by the scanner is no read of its coils.
@@ -107,7 +106,6 @@ def recorded(volume: dicom.Volume, study: Sequence[dicom.Volume] = ()) -> Record
                 ct=CtRecordingInput(
                     hardware=ct_scanner(volume),
                     acquisition=CtAcquisitionKind.__members__.get(kind),
-                    contrast_agent=_text(volume, "ContrastBolusAgent"),
                 )
             ),
             None if volume.rgb else _ct(volume),
@@ -306,8 +304,6 @@ def _throughout(volume: dicom.Volume, averages: float | None) -> Set:
     partial = str(_said(volume, "PartialFourier"))
     options = _codes(volume, "ScanOptions")
     fourier = {"YES": True, "NO": False}.get(partial) or ("PFP" in options or "PFF" in options or None)
-    trajectory = str(_said(volume, "GeometryOfKSpaceTraversal"))
-    flow = _text(volume, "FlowCompensation")
     fractional = averages is not None and 0 < averages and not float(averages).is_integer()
     return {
         "scanner": _held(
@@ -317,12 +313,6 @@ def _throughout(volume: dicom.Volume, averages: float | None) -> Set:
                 "partial_fourier": False if partial == "NO" else fourier,
                 "averages": averages if fractional else None,
             },
-        ),
-        "gradients": _held(
-            {
-                "trajectory": word(trajectory if trajectory in MrTrajectory.__members__ else None),
-                "flow_compensated": True if "FC" in options else None if flow is None else flow != "NONE",
-            }
         ),
         "table": _held({"patient_position": word(_text(volume, "PatientPosition"))}),
     }
@@ -406,11 +396,14 @@ def _train(volume: dicom.Volume, gives: tuple[str, ...], kinds: dict[str, str]) 
     prepared = [hold(role, {sends: {}}) for role in _preparations(volume)]
     if prepared:
         steps.append(grouped(prepared, UNKNOWN))
-    steps.append(hold(HoldRole.EXCITATION, {sends: _excitation(volume)}, at=constant("0 ms")))
-    if weighting := _weighting(volume):
-        steps.append(hold(HoldRole.DIFFUSION, {"gradients": weighting}))
-    if flow := _flow(volume):
-        steps.append(hold(HoldRole.FLOW_ENCODING, {"gradients": flow}))
+    tipped = _excitation(volume, sends)
+    steps.append(hold(HoldRole.EXCITATION, {sends: {}}, at=constant("0 ms"), stated=tipped))
+    for role, (ways, came_to) in (
+        (HoldRole.DIFFUSION, _weighting(volume)),
+        (HoldRole.FLOW_ENCODING, _flow(volume)),
+    ):
+        if came_to:
+            steps.append(hold(role, {"gradients": ways}, stated=came_to))
     steps += _echoes(volume, gives, kinds)
     spoiling = str(_said(volume, "Spoiling"))
     spoils: Set = {}
@@ -445,17 +438,20 @@ def _preparations(volume: dicom.Volume) -> list[HoldRole]:
     return list(dict.fromkeys(found))
 
 
-def _excitation(volume: dicom.Volume) -> Fields:
+def _excitation(volume: dicom.Volume, coil: str) -> tuple[ClaimInput, ...] | None:
+    """What the pulse came to: no header has the voltage the coil was given."""
     varies = {"Y": True, "N": False}.get(str(_said(volume, "VariableFlipAngleFlag")))
-    return _held(
-        {
-            "flip_angle": qty(_said(volume, "FlipAngle"), "deg"),
-            # A 3D file's slice thickness is a partition's, not the slab's.
-            "thickness": None if _is_3d(volume) else _positive(volume, "SliceThickness", "mm"),
-            "multiband_factor": multiband(volume),
-        },
-        {"variable_flip_angle": varies},
-    )
+    return (
+        *_claim(ClaimKind.FLIP_ANGLE, constant(qty(_said(volume, "FlipAngle"), "deg")), part=coil),
+        # A 3D file's slice thickness is a partition's, not the slab's.
+        *_claim(
+            ClaimKind.SLICE_THICKNESS,
+            None if _is_3d(volume) else _positive(volume, "SliceThickness", "mm"),
+            part=coil,
+        ),
+        *_claim(ClaimKind.MULTIBAND_FACTOR, constant(multiband(volume)), part=coil),
+        *_claim(ClaimKind.OTHER, constant(varies), part=coil, name="variable flip angle"),
+    ) or None
 
 
 def multiband(volume: dicom.Volume) -> int | None:
@@ -468,17 +464,17 @@ def multiband(volume: dicom.Volume) -> int | None:
     return int(counts[0]) if len(set(counts)) == 1 else None
 
 
-def _weighting(volume: dicom.Volume) -> Fields:
-    """The b-value and its direction, in scanner RAS, of each volume."""
+def _weighting(volume: dicom.Volume) -> tuple[Fields, list[ClaimInput]]:
+    """Which way the gradients were on, in scanner RAS, and the b-value they came to, of each volume."""
     if not any(one is not None for one in volume.diffusion):
-        return {}
+        return {}, []
     values = [None if one is None else one[0] for one in volume.diffusion]
     ways = [None if one is None or not one[0] else _ras(one[1]) for one in volume.diffusion]
-    fields: Fields = {"b_value": _spelled(values, "t", "s/mm**2")}
+    fields: Fields = {}
     if any(way is not None for way in ways):
         for index, axis in enumerate("xyz"):
             fields[f"direction_{axis}"] = _spelled([None if way is None else way[index] for way in ways], "t", None)
-    return {name: value for name, value in fields.items() if value is not None}
+    return _held(fields), _claim(ClaimKind.B_VALUE, _spelled(values, "t", "s/mm**2"), part="gradients")
 
 
 def _ras(vector: tuple[float, float, float] | None) -> np.ndarray | None:
@@ -489,24 +485,21 @@ def _ras(vector: tuple[float, float, float] | None) -> np.ndarray | None:
     return np.clip(ras / length, -1, 1) if length > 0 else None
 
 
-def _flow(volume: dicom.Volume) -> Fields:
-    fastest = _number(volume, "VelocityEncodingMaximumValue")
-    if not fastest or fastest <= 0:
-        return {}
+def _flow(volume: dicom.Volume) -> tuple[Fields, list[ClaimInput]]:
+    fastest = _positive(volume, "VelocityEncodingMaximumValue", "cm/s")
+    if fastest is None:
+        return {}, []
     way = _said(volume, "VelocityEncodingDirection")
     ras = _ras(tuple(float(v) for v in way)) if way is not None and len(way) == 3 else None
     directions = {} if ras is None else {f"direction_{axis}": float(v) for axis, v in zip("xyz", ras)}
-    return _held({"velocity_encoding": qty(fastest, "cm/s"), **directions})
+    return _held(directions), _claim(ClaimKind.VELOCITY_ENCODING, fastest, part="gradients")
 
 
 def _echoes(volume: dicom.Volume, gives: tuple[str, ...], kinds: dict[str, str]) -> list[ReadInput]:
     """One read per echo, which makes every channel that is of it: magnitude and phase."""
     hears = receive_coil(volume)
-    held = settings(
-        {hears: _held({"pixel_bandwidth": _positive(volume, "PixelBandwidth", "Hz"), "elements": word(_elements(volume))})},
-        kinds,
-        bare=(),
-    )
+    held = settings({hears: _held({"elements": word(_elements(volume))})}, kinds, bare=())
+    came_to = _claim(ClaimKind.PIXEL_BANDWIDTH, _positive(volume, "PixelBandwidth", "Hz"), part=hears)
     echoes: dict[float | None, list[int]] = {}
     for channel, (_, echo) in enumerate(volume.channels):
         echoes.setdefault(echo or None, []).append(channel)
@@ -520,6 +513,7 @@ def _echoes(volume: dicom.Volume, gives: tuple[str, ...], kinds: dict[str, str])
             into=into,
             at=constant(qty(echo, "ms")),
             settings=held or None,
+            stated=came_to or None,
         )
         for echo, channels in sorted(echoes.items(), key=lambda one: one[0] or 0)
         for into in ([None] if len(volume.channels) == 1 else _positions("c", channels))
@@ -555,6 +549,9 @@ def _mr_claims(volume: dicom.Volume) -> tuple[ClaimInput, ...] | None:
     """What the scanner says of the whole: what it calls the sequence, and what it did to who was in it."""
     name = _text(volume, "PulseSequenceName") or _text(volume, "SequenceName")
     steady = _text(volume, "SteadyStatePulseSequence")
+    trajectory = str(_said(volume, "GeometryOfKSpaceTraversal"))
+    flow = _text(volume, "FlowCompensation")
+    compensated = True if "FC" in _codes(volume, "ScanOptions") else None if flow is None else flow != "NONE"
     sequence = {
         None: name,
         "family": ", ".join(families(volume)) or None,
@@ -566,6 +563,8 @@ def _mr_claims(volume: dicom.Volume) -> tuple[ClaimInput, ...] | None:
     return (
             *(claim for of, said in sequence.items() for claim in _claim(ClaimKind.SEQUENCE, word(said), of=of)),
             *_claim(ClaimKind.SLICE_THICKNESS, _positive(volume, "SliceThickness", "mm") if _is_3d(volume) else None),
+            *_claim(ClaimKind.TRAJECTORY, word(trajectory if trajectory in MrTrajectory.__members__ else None)),
+            *_claim(ClaimKind.FLOW_COMPENSATED, constant(compensated)),
             *_claim(ClaimKind.SAR, _positive(volume, "SAR", "W/kg")),
             *_claim(ClaimKind.B1_RMS, _positive(volume, "B1rms", "uT")),
             *_claim(ClaimKind.DB_DT, _positive(volume, "dBdt", "T/s")),
@@ -659,19 +658,12 @@ def _ct(volume: dicom.Volume) -> Block | ReconstructionInput:
         ),
         "table": _held(
             {
-                "pitch": _number(volume, "SpiralPitchFactor"),
                 "patient_position": word(_text(volume, "PatientPosition")),
             },
             {
                 "height": qty(_said(volume, "TableHeight"), "mm"),
                 "speed": _positive(volume, "TableSpeed", "mm/s"),
             },
-        ),
-        "detector": _held(
-            {
-                "row_width": _positive(volume, "SingleCollimationWidth", "mm"),
-                "collimation": _positive(volume, "TotalCollimationWidth", "mm"),
-            }
         ),
     }
     return around(held, CT_KINDS, do)
@@ -681,6 +673,9 @@ def _ct_claims(volume: dicom.Volume) -> tuple[ClaimInput, ...] | None:
     product = dicom.number(dicom.private(volume.header, 0x00E1, 0x1021, "text"))
     return (
             *_claim(ClaimKind.TUBE_CHARGE, _per_slice(volume, "Exposure", "mA*s"), part="tube"),
+            *_claim(ClaimKind.PITCH, constant(_number(volume, "SpiralPitchFactor") or None), part="table"),
+            *_claim(ClaimKind.ROW_WIDTH, _positive(volume, "SingleCollimationWidth", "mm"), part="detector"),
+            *_claim(ClaimKind.COLLIMATION, _positive(volume, "TotalCollimationWidth", "mm"), part="detector"),
             *_claim(ClaimKind.CT_DOSE_INDEX, _per_slice(volume, "CTDIvol", "mGy")),
             *_claim(ClaimKind.DOSE_LENGTH_PRODUCT, constant(qty(product, "mGy*cm")) if product else None),
             *_claim(ClaimKind.SLICE_THICKNESS, _positive(volume, "SliceThickness", "mm")),
