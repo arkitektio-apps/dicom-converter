@@ -143,7 +143,7 @@ def test_a_study_is_one_scanner_and_each_series_says_its_coils(tmp_path: Path) -
     scanners = [by.how.recorded_with for by in told]
     assert len(told) > 1
     assert all(scanner == scanners[0] for scanner in scanners)
-    parts = {part.id for part in scanners[0].mr.hardware.components}
+    parts = {part.id for part in scanners[0].elements}
     for index, by in enumerate(told):
         [excitation] = by.holds("EXCITATION")
         assert [one.part for one in excitation.settings] == ["coil-body"]

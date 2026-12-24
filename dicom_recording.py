@@ -25,18 +25,15 @@ from mikro.api.schema import (
     ClaimInput,
     ClaimKind,
     CtAcquisitionKind,
-    CtInstrumentInput,
-    CtRecordingInput,
     HoldInput,
     HoldRole,
-    MrInstrumentInput,
     MrNucleus,
-    MrRecordingInput,
     MrTrajectory,
     RawAxisInput,
     ReadInput,
     ReconstructedBy,
     ReconstructionInput,
+    RecordedWithInput,
     SliceInput,
     ValueMeaningInput,
     ValueQuantity,
@@ -77,7 +74,7 @@ FOURIER, PROJECTION = ReconstructedBy.FOURIER, ReconstructedBy.PROJECTION
 class Recorded:
     """What `create_array_dataset` takes of how a dataset came to be."""
 
-    recorded_with: MrInstrumentInput | CtInstrumentInput | None = None
+    recorded_with: RecordedWithInput | None = None
     recording: Block | ReconstructionInput | None = None
     started_at: datetime.datetime | None = None
     stated: tuple[ClaimInput, ...] | None = None
@@ -89,25 +86,15 @@ def recorded(volume: dicom.Volume, study: Sequence[dicom.Volume] = ()) -> Record
     began = volume.began if volume.began is not None and volume.began.tzinfo is not None else None
     if modality == "MR":
         return Recorded(
-            MrInstrumentInput(
-                mr=MrRecordingInput(
-                    hardware=scanner(volume, study or [volume]),
-                )
-            ),
+            scanner(volume, study or [volume]),
             # A colour map drawn by the scanner is no read of its coils.
             None if volume.rgb else _mr(volume),
             began,
             _mr_claims(volume),
         )
     if modality == "CT":
-        kind = str(_said(volume, "AcquisitionType"))
         return Recorded(
-            CtInstrumentInput(
-                ct=CtRecordingInput(
-                    hardware=ct_scanner(volume),
-                    acquisition=CtAcquisitionKind.__members__.get(kind),
-                )
-            ),
+            ct_scanner(volume),
             None if volume.rgb else _ct(volume),
             began,
             _ct_claims(volume),
@@ -203,7 +190,7 @@ CORRECTIONS = {
     "FIL": "filter",
 }
 
-MR_KINDS = {"scanner": "MR_SCANNER", "gradients": "MR_GRADIENT", "table": "MR_TABLE"}
+MR_KINDS = {"scanner": "CONSOLE", "gradients": "GRADIENT", "table": "STAGE"}
 
 
 def families(volume: dicom.Volume) -> tuple[str, ...]:
@@ -234,7 +221,7 @@ def _is_3d(volume: dicom.Volume) -> bool:
 
 
 def _mr(volume: dicom.Volume) -> Block | ReconstructionInput:
-    kinds = {**MR_KINDS, transmit_coil(volume): "MR_COIL", receive_coil(volume): "MR_COIL"}
+    kinds = {**MR_KINDS, transmit_coil(volume): "COIL", receive_coil(volume): "COIL"}
     axes, gives = _k_space(volume)
     times, _, slices, *_ = volume.data.shape
     tr = _positive(volume, "RepetitionTime", "ms")
@@ -387,7 +374,7 @@ def _train(volume: dicom.Volume, gives: tuple[str, ...], kinds: dict[str, str]) 
     sends = transmit_coil(volume)
 
     def hold(role: HoldRole, held: Set, **more: Any) -> HoldInput:
-        return HoldInput(role=role, settings=settings(held, kinds, bare=("MR_COIL", "MR_GRADIENT")), **more)
+        return HoldInput(role=role, settings=settings(held, kinds, bare=("COIL", "GRADIENT")), **more)
 
     steps: list[Any] = [
         hold(HoldRole.INVERSION, {sends: {}}, at=constant(qty(-time, "ms")) if time else None)
@@ -574,10 +561,10 @@ def _mr_claims(volume: dicom.Volume) -> tuple[ClaimInput, ...] | None:
 # ---- CT ----
 
 CT_KINDS = {
-    "tube": "CT_TUBE",
-    "gantry": "CT_GANTRY",
-    "table": "CT_TABLE",
-    "detector": "CT_DETECTOR",
+    "tube": "XRAY_TUBE",
+    "gantry": "GANTRY",
+    "table": "STAGE",
+    "detector": "DETECTOR",
 }
 
 
@@ -671,7 +658,9 @@ def _ct(volume: dicom.Volume) -> Block | ReconstructionInput:
 
 def _ct_claims(volume: dicom.Volume) -> tuple[ClaimInput, ...] | None:
     product = dicom.number(dicom.private(volume.header, 0x00E1, 0x1021, "text"))
+    kind = str(_said(volume, "AcquisitionType"))
     return (
+            *_claim(ClaimKind.ACQUISITION_MODE, word(kind if kind in CtAcquisitionKind.__members__ else None)),
             *_claim(ClaimKind.TUBE_CHARGE, _per_slice(volume, "Exposure", "mA*s"), part="tube"),
             *_claim(ClaimKind.PITCH, constant(_number(volume, "SpiralPitchFactor") or None), part="table"),
             *_claim(ClaimKind.ROW_WIDTH, _positive(volume, "SingleCollimationWidth", "mm"), part="detector"),

@@ -116,8 +116,8 @@ class Told:
         return "" if value is None else value.text
 
     def magnet(self) -> Any:
-        parts = self.how.recorded_with.mr.hardware.components
-        return next((part.field_strength for part in parts if part.kind == "MAGNET"), None)
+        parts = self.how.recorded_with.elements
+        return next((part.nominal.field_strength for part in parts if part.kind == "MAGNET"), None)
 
     def paced(self) -> Any:
         """The repetition time: how often the innermost loop that keeps time turned."""
@@ -225,7 +225,7 @@ def disagreements(reference: dict[str, Any], volume: dicom.Volume) -> list[str]:
     said, out, by = reference["sidecar"], [], Told(volume)
     if by.how.recorded_with is None:
         return [f"nothing is known of a {M.modality(volume)} scanner"]
-    is_mr = by.how.recorded_with.kind == "MR"
+    is_mr = any(part.kind == "COIL" for part in by.how.recorded_with.elements)
     if by.how.recording is None:
         return [] if volume.rgb else ["no recording"]
 

@@ -2,8 +2,9 @@
 
 The same file in the sibling converters. Two halves:
 
-- One light path per channel (`PathBuilder`, `Light`), and `combine`, which makes them one:
-  what two channels share is there once, and a filter changed between them stands in a changer.
+- One light path per channel (`PathBuilder`, `Light`), and `combine`, which makes them one
+  instrument: what two channels share is there once, and a filter changed between them stands in
+  a changer.
 - The blocks of a recording (`over`, `repeated`, `around`). `share` finds what every step had set
   alike, so it is said once around them; `listed` spells out times over the axes they follow.
 """
@@ -22,16 +23,15 @@ import numpy as np
 from mikro.api.schema import (
     BlockInput,
     BlockOrder,
-    ChangerSlotInput,
+    ChangerInput,
     ClaimInput,
     ClaimKind,
     Combination,
     ConstantValueInput,
     HoldInput,
+    InstrumentSlotInput,
     KnownBy,
-    LightPathEdgeInput,
-    LightPathInput,
-    LightPathInstrumentInput,
+    LightEdgeInput,
     LightRole,
     LinearValueInput,
     ListValueInput,
@@ -39,11 +39,12 @@ from mikro.api.schema import (
     NamedSettingInput,
     PartIdentifierInput,
     PartScope,
-    PathChangerInput,
-    PathCustomInput,
     ReadInput,
+    RecordedWithInput,
     RoutineInput,
+    SampleInput,
     SliceInput,
+    StageInput,
 )
 
 logger = logging.getLogger(__name__)
@@ -174,7 +175,7 @@ def _said(value: Any) -> Any:
 class Light:
     """What one channel's light went through, and how each part was set for it."""
 
-    path: LightPathInput
+    path: RecordedWithInput
     set: Set
     #: The part that made the channel, where the file says.
     detector: str | None = None
@@ -200,6 +201,30 @@ class PathBuilder:
         self.set[element.id] = own | ({"named": kept} if kept else {})
         return element.id
 
+    def sample(self, **settings: Any) -> str:
+        """The sample, on its stage, and how that was set: light goes to the sample."""
+        self.add(StageInput(id="stage", holds=("sample",)), **settings)
+        self.elements.append(SampleInput(id="sample"))
+        return "sample"
+
+    def changer(
+        self,
+        name: str,
+        slot: str,
+        holds: Any | None,
+        *,
+        label: str | None = None,
+        behaviour: str | None = None,
+    ) -> str:
+        """A turret, wheel or slider, the slot it stood at, and what it held there; None: nothing."""
+        inside = InstrumentSlotInput(name=slot, holds=holds and holds.id)
+        self.add(
+            ChangerInput(id=name, label=label, behaviour=behaviour, slots=(inside,)), slot=word(slot)
+        )
+        if holds is not None:
+            self.elements.append(holds)
+        return name
+
     def way(
         self,
         stations: Sequence[str | None],
@@ -210,7 +235,7 @@ class PathBuilder:
     ) -> None:
         """Send light through these stations, in order; None stands for one there is not.
 
-        Beams that share a hop share its edge. Between objective and stage the light is
+        Beams that share a hop share its edge. Between objective and sample the light is
         focused, and went through `medium`.
         """
         kinds = {element.id: element.kind for element in self.elements}
@@ -218,9 +243,9 @@ class PathBuilder:
             edge = self.edges.setdefault(hop, {"roles": []})
             if role is not None and role not in edge["roles"]:
                 edge["roles"].append(role)
-            if {kinds[hop[0]], kinds[hop[1]]} == {"OBJECTIVE", "STAGE"}:
+            if {kinds[hop[0]], kinds[hop[1]]} == {"OBJECTIVE", "SAMPLE"}:
                 edge |= {"focused": True, "medium": medium}
-            if photons is not None and kinds[hop[1]] == "STAGE":
+            if photons is not None and kinds[hop[1]] == "SAMPLE":
                 edge["photons"] = photons
 
     def light(
@@ -237,12 +262,12 @@ def _path(
     elements: Sequence[Any],
     edges: Mapping[tuple[str, str], Mapping[str, Any]],
     identifiers: Sequence[PartIdentifierInput],
-) -> LightPathInput:
-    return LightPathInput(
+) -> RecordedWithInput:
+    return RecordedWithInput(
         identifiers=tuple(identifiers) or None,
         elements=tuple(elements),
         edges=tuple(
-            LightPathEdgeInput(
+            LightEdgeInput(
                 source=source,
                 target=target,
                 **{**edge, "roles": tuple(edge["roles"]) or None},
@@ -253,15 +278,7 @@ def _path(
     )
 
 
-def slot_of(name: str, holds: Any, label: str | None = None) -> ChangerSlotInput:
-    """A changer's slot. What it held stands there even where the file does not name it."""
-    unnamed = PathCustomInput(
-        id=f"{slug(name) or 'slot'}-content", label=label or "not named", custom_kind="unknown"
-    )
-    return ChangerSlotInput(name=name, holds=holds if holds is not None else unnamed)
-
-
-# ---- All channels in one path ----
+# ---- All channels in one instrument ----
 
 #: What a turret or wheel holds: two of these in one place were changed between channels.
 _CHANGED = ("FILTER", "BEAM_SPLITTER")
@@ -269,16 +286,24 @@ _CHANGED = ("FILTER", "BEAM_SPLITTER")
 
 def combine(
     lights: Sequence[Light | None],
-) -> tuple[LightPathInput | None, list[Light | None]]:
-    """The light path all channels were made with, and each channel's light in its terms."""
+) -> tuple[RecordedWithInput | None, list[Light | None]]:
+    """The instrument all channels were made with, and each channel's light in its terms."""
     given = [light for light in lights if light is not None]
     if not given:
         return None, list(lights)
 
     versions: dict[str, list[Any]] = {}  # what stands under one id, each differing one once
+    in_slots = {
+        slot.holds
+        for light in given
+        for element in light.path.elements
+        for slot in getattr(element, "slots", None) or ()
+    }
     for light in given:
         for element in light.path.elements:
             known = versions.setdefault(element.id, [])
+            if element.id in in_slots and known:
+                continue
             if element.kind == "CHANGER" and known:
                 known[0] = _with_slots(known[0], element)
             elif not any(alike(element, one) for one in known):
@@ -293,14 +318,15 @@ def combine(
         elif all(one.kind in _CHANGED for one in known):
             held[name] = _slots(name, known)
             elements.append(
-                PathChangerInput(
+                ChangerInput(
                     id=name,
                     slots=tuple(
-                        ChangerSlotInput(name=slot, holds=_called(one, inner))
-                        for one, inner, slot in held[name]
+                        InstrumentSlotInput(name=slot, holds=inner)
+                        for _, inner, slot in held[name]
                     ),
                 )
             )
+            elements += [_called(one, inner) for one, inner, _ in held[name]]
         else:
             renamed[name] = [
                 (one, f"{name}-{n}" if n > 1 else name)
@@ -361,7 +387,7 @@ def _with_slots(changer: Any, other: Any) -> Any:
     return changer.model_copy(update={"slots": (*(changer.slots or ()), *more)})
 
 
-def _join(edge: dict[str, Any], other: LightPathEdgeInput) -> None:
+def _join(edge: dict[str, Any], other: LightEdgeInput) -> None:
     edge["roles"] += [r for r in other.roles or () if r not in edge["roles"]]
     for name in ("photons", "focused", "medium"):
         if edge.get(name) is None and (value := getattr(other, name)) is not None:
@@ -421,17 +447,9 @@ def share(sets: Sequence[Set]) -> tuple[Set, list[Set]]:
     ]
 
 
-def kinds_of(path: LightPathInput | None) -> dict[str, str]:
-    """What each part is, those in a changer or on the stage included."""
-    kinds: dict[str, str] = {}
-    waiting = list(path.elements) if path else []
-    while waiting:
-        element = waiting.pop()
-        kinds[element.id] = element.kind
-        if (sample := getattr(element, "holds", None)) is not None:
-            waiting.append(sample)
-        waiting += [s.holds for s in getattr(element, "slots", None) or () if s.holds]
-    return kinds
+def kinds_of(instrument: RecordedWithInput | None) -> dict[str, str]:
+    """What each part is."""
+    return {one.id: one.kind for one in instrument.elements or ()} if instrument else {}
 
 
 def settings(
@@ -593,7 +611,3 @@ def timed(
     if told is None:
         logger.warning("%s turns along %s are too many to say when each was", len(first), axes[0])
     return over(axes[:1], do, how, starts=told, **more)
-
-
-def instrument(path: LightPathInput | None) -> LightPathInstrumentInput | None:
-    return None if path is None else LightPathInstrumentInput(light_path=path)

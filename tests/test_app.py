@@ -77,7 +77,7 @@ def test_text_in_a_header_stays_text(tmp_path):
     header = json.loads(M.header_json(volume, SimpleNamespace(name="a.dcm", id="1"), False))["header"]
     assert (header["StudyTime"], header["DeviceSerialNumber"], header["KVP"]) == ("083015", "0012", 120)
     assert header["SoftwareVersions"] == "15"
-    scanner = next(p for p in reference.Told(volume).how.recorded_with.ct.hardware.components if p.kind == "SCANNER")
+    scanner = next(p for p in reference.Told(volume).how.recorded_with.elements if p.kind == "CONSOLE")
     assert scanner.serial_number == "0012"
 
 
