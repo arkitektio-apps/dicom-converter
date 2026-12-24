@@ -1,7 +1,7 @@
 """Convert DICOM (one file, or a zip of a study) into one pyramided ``ArrayDataset`` per series.
 
 Slices are stacked along the plane normal and placed in the patient frame by an affine edge;
-the tags become MR or CT scanner state on the whole-dataset anchor, chosen by ``Modality``.
+the tags become the scanner and the recording made with it, chosen by ``Modality``.
 """
 
 from __future__ import annotations
@@ -28,9 +28,6 @@ from mikro.api.schema import (
     Blending,
     ColorMap,
     CoordinateAnchorInput,
-    CtAcquisitionKind,
-    CtStateInput,
-    DeviceStateInput,
     DimensionPartInput,
     Entity,
     Event,
@@ -38,17 +35,11 @@ from mikro.api.schema import (
     InstanceVerb,
     LabelInput,
     MentionSourceInput,
-    MrAcquisitionKind,
-    MrDiffusionInput,
-    MrEncodingAxisInput,
-    MrScanningSequence,
-    MrStateInput,
     PartKind,
     PlacementValidity,
     PreferredView,
     ProjectionMode,
     Scene,
-    SettingInput,
     SourceFileInput,
     ValueHistogramInput,
     ValueRelation,
@@ -59,11 +50,9 @@ from mikro.pyramid import axes_for
 
 import deid
 import dicom
-from converter_metadata import device, devices, setting, text
-from hardware import engaged, scanner
+from dicom_recording import LPS_TO_RAS, meaning, recorded
 from logos import declare_logos, logo_of
-from pulse_train import nucleus, pulse_train
-from quantity import field_strength, qty
+from recorded import text
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +64,7 @@ app = App(
     __version__,
     description=(
         "Converts DICOM series (MR, CT) into pyramided mikro datasets, with their "
-        "scanner state, placed in the patient frame by the files' own geometry."
+        "scanner and how it recorded them, placed in the patient frame by the files' own geometry."
     ),
     author="jhnnsrs",
 )
@@ -99,9 +88,8 @@ PROJECTIONS = {
 
 REDUCTIONS = ("max", "mean", "sum", "min", "nearest")
 
-# Reverses (x, y, z) <-> (z, y, x); DICOM's patient frame is LPS, the world here RAS.
+# Reverses (x, y, z) <-> (z, y, x).
 REVERSE = np.eye(3)[::-1]
-LPS_TO_RAS = np.diag([-1.0, -1.0, 1.0])
 
 # Tags that name a person or a place: left out of the kept header unless asked for.
 IDENTIFYING = frozenset(
@@ -112,34 +100,6 @@ IDENTIFYING = frozenset(
     }
 )  # fmt: skip
 
-SEQUENCES = {
-    "SE": MrScanningSequence.SPIN_ECHO,
-    "IR": MrScanningSequence.INVERSION_RECOVERY,
-    "GR": MrScanningSequence.GRADIENT_RECALLED,
-    "EP": MrScanningSequence.ECHO_PLANAR,
-    "RM": MrScanningSequence.RESEARCH,
-    # Enhanced MR says it in words (EchoPulseSequence).
-    "SPIN": MrScanningSequence.SPIN_ECHO,
-    "GRADIENT": MrScanningSequence.GRADIENT_RECALLED,
-}
-
-SCANNER = ("Manufacturer", "ManufacturerModelName", "DeviceSerialNumber", "SoftwareVersions", "StationName")
-MR_DEVICES = {
-    "scanner": SCANNER,
-    "sequence": (
-        # What these codes mean is in the pulse train; the vendors' own are only here.
-        "ProtocolName", "SequenceVariant", "ScanOptions", "PercentSampling", "PercentPhaseFieldOfView", "SAR",
-    ),
-}  # fmt: skip
-CT_DEVICES = {
-    "scanner": SCANNER,
-    "tube": ("FilterType", "GeneratorPower", "RotationDirection", "RevolutionTime"),
-    "reconstruction": (
-        "ProtocolName", "ReconstructionDiameter", "DataCollectionDiameter", "TableHeight",
-        "SingleCollimationWidth", "TotalCollimationWidth", "TableSpeed", "RescaleType",
-    ),
-}  # fmt: skip
-
 
 # ---------------------------------------------------------------------------
 # Values
@@ -148,12 +108,6 @@ CT_DEVICES = {
 
 def number(value: Any) -> float | None:
     return dicom.number(value)
-
-
-def frequency(value: Any) -> str | None:
-    """The tag is in MHz; UIH writes hertz into it. No scanner reaches 10 GHz."""
-    magnitude = number(value)
-    return qty(magnitude, "Hz" if magnitude is not None and magnitude > 10_000 else "MHz")
 
 
 def tag(volume: dicom.Volume, keyword: str) -> Any:
@@ -339,100 +293,6 @@ def bind_frame(mikro: Mikro, specimen: Entity, world: Any, event: str) -> None:
     )
 
 
-# ---------------------------------------------------------------------------
-# Scanner state
-# ---------------------------------------------------------------------------
-
-
-def tag_devices(volume: dicom.Volume, groups: dict[str, tuple[str, ...]]) -> list[DeviceStateInput]:
-    def one(keyword: str) -> SettingInput | None:
-        value = tag(volume, keyword)
-        if type(value).__name__ == "MultiValue":
-            return setting(keyword, string=", ".join(str(item) for item in value) or None)
-        # Text stays text, a serial number of digits too.
-        magnitude = None if isinstance(value, str) else number(value)
-        if magnitude is not None:
-            return setting(keyword, number=magnitude)
-        return setting(keyword, string=text(value))
-
-    return devices(*(device(label, label, *(one(keyword) for keyword in keywords)) for label, keywords in groups.items()))
-
-
-def mr_sequence(volume: dicom.Volume) -> tuple[MrScanningSequence, ...] | None:
-    codes = tag(volume, "ScanningSequence") or tag(volume, "EchoPulseSequence") or []
-    codes = [codes] if isinstance(codes, str) else list(codes)
-    if str(tag(volume, "EchoPlanarPulseSequence")) == "YES":
-        codes.append("EP")
-    found = tuple(dict.fromkeys(SEQUENCES[str(c)] for c in codes if str(c) in SEQUENCES))
-    return found or None
-
-
-def diffusion_input(weighting: tuple[float, tuple[float, float, float] | None]) -> MrDiffusionInput:
-    """A b-value and its direction, taken from patient LPS to scanner RAS."""
-    b, vector = weighting
-    direction = None
-    if vector is not None and b > 0:
-        ras = LPS_TO_RAS @ np.asarray(vector, dtype=float)
-        length = float(np.linalg.norm(ras))
-        direction = tuple(float(v) for v in ras / length) if length > 0 else None
-    return MrDiffusionInput(b_value=qty(b, "s/mm**2"), direction=direction)
-
-
-def mr_state(volume: dicom.Volume, study: Sequence[dicom.Volume] = ()) -> MrStateInput:
-    """Times are milliseconds in DICOM. Geometry is the affine edge: none of it here.
-
-    ``study``: every series converted with this one, for the scanner they share."""
-    kind = {"2D": MrAcquisitionKind.TWO_D, "3D": MrAcquisitionKind.THREE_D}.get(str(tag(volume, "MRAcquisitionType")))
-    # ROW: phase encoding runs along a row, which is the x axis. The tags carry no polarity.
-    phase = {"ROW": "x", "COL": "y", "COLUMN": "y"}.get(str(tag(volume, "InPlanePhaseEncodingDirection")))
-    echoes = {echo for _, echo in volume.channels}
-    return MrStateInput(
-        hardware=scanner(volume, study or [volume]),
-        components=engaged(volume),
-        field_strength=field_strength(volume),
-        nucleus=nucleus(volume),
-        pulse_train=pulse_train(volume),
-        imaging_frequency=frequency(tag(volume, "ImagingFrequency") or tag(volume, "TransmitterFrequency")),
-        sequence=mr_sequence(volume),
-        sequence_name=text(tag(volume, "PulseSequenceName") or tag(volume, "SequenceName")),
-        acquisition=kind,
-        repetition_time=qty(tag(volume, "RepetitionTime"), "ms"),
-        # Several echoes: each channel's anchor states its own.
-        echo_time=qty(next(iter(echoes)), "ms") if len(echoes) == 1 else None,
-        inversion_time=qty(tag(volume, "InversionTime") or tag(volume, "InversionTimes"), "ms"),
-        flip_angle=qty(tag(volume, "FlipAngle"), "deg"),
-        phase_encoding=MrEncodingAxisInput(axis=phase) if phase else None,
-        slice_encoding=MrEncodingAxisInput(axis="z") if kind == MrAcquisitionKind.TWO_D else None,
-        in_plane_acceleration=dicom.acceleration_of(volume.header),
-        # Several volumes: each one's anchor states its own.
-        diffusion=diffusion_input(volume.diffusion[0])
-        if len(volume.diffusion) == 1 and volume.diffusion[0] is not None
-        else None,
-        devices=tag_devices(volume, MR_DEVICES),
-    )
-
-
-def ct_state(volume: dicom.Volume) -> CtStateInput:
-    acquisition = str(tag(volume, "AcquisitionType") or "")
-    return CtStateInput(
-        tube_voltage=qty(tag(volume, "KVP"), "kV"),
-        tube_current=qty(tag(volume, "XRayTubeCurrent"), "mA"),
-        exposure_time=qty(tag(volume, "ExposureTime"), "ms"),
-        exposure=qty(tag(volume, "Exposure"), "mA*s"),
-        acquisition=CtAcquisitionKind(acquisition) if acquisition in CtAcquisitionKind.__members__ else None,
-        pitch=number(tag(volume, "SpiralPitchFactor")),
-        gantry_tilt=qty(tag(volume, "GantryDetectorTilt"), "deg"),
-        slice_thickness=qty(tag(volume, "SliceThickness"), "mm"),
-        convolution_kernel=text(dicom.first(tag(volume, "ConvolutionKernel"))),
-        focal_spot=qty(tag(volume, "FocalSpots"), "mm"),
-        source_to_detector=qty(tag(volume, "DistanceSourceToDetector"), "mm"),
-        source_to_isocenter=qty(tag(volume, "DistanceSourceToPatient"), "mm"),
-        dose_index=qty(tag(volume, "CTDIvol"), "mGy"),
-        contrast_agent=text(tag(volume, "ContrastBolusAgent")),
-        devices=tag_devices(volume, CT_DEVICES),
-    )
-
-
 def modality(volume: dicom.Volume) -> str:
     return str(volume.header.get("Modality", "")).upper()
 
@@ -442,16 +302,11 @@ def modality(volume: dicom.Volume) -> str:
 # ---------------------------------------------------------------------------
 
 
-def acquisition_anchor(
-    volume: dicom.Volume, file: File, identifying: bool = False, study: Sequence[dicom.Volume] = ()
-) -> CoordinateAnchorInput:
+def acquisition_anchor(volume: dicom.Volume, file: File, identifying: bool = False) -> CoordinateAnchorInput:
     """True of the whole dataset, so pinned to nothing."""
-    kind = modality(volume)
     return CoordinateAnchorInput(
         axis_anchors=(),
         acquisition_metadata=AcquisitionMetadataInput(metadata_string=header_json(volume, file, identifying)),
-        mr=mr_state(volume, study) if kind == "MR" else None,
-        ct=ct_state(volume) if kind == "CT" else None,
     )
 
 
@@ -460,20 +315,6 @@ def origin_anchor(data: xr.DataArray, name: str) -> CoordinateAnchorInput:
         axis_anchors=tuple(AxisAnchorInput(axis=str(d), value=0) for d in data.dims),
         label=LabelInput(label=name),
     )
-
-
-def diffusion_anchors(volume: dicom.Volume, data: xr.DataArray) -> list[CoordinateAnchorInput]:
-    """One anchor per diffusion-weighted volume of a series of them."""
-    if "t" not in data.dims or modality(volume) != "MR":
-        return []
-    return [
-        CoordinateAnchorInput(
-            axis_anchors=(AxisAnchorInput(axis="t", value=index),),
-            mr=MrStateInput(diffusion=diffusion_input(weighting)),
-        )
-        for index, weighting in enumerate(volume.diffusion)
-        if weighting is not None
-    ]
 
 
 # ---------------------------------------------------------------------------
@@ -488,7 +329,6 @@ class ChannelSpec:
     color: tuple[int, int, int, int]
     histogram: ValueHistogramInput
     clim: tuple[float, float]
-    echo_time: float | None
 
 
 def channel_label(volume: dicom.Volume, index: int) -> str:
@@ -538,21 +378,19 @@ def channel_specs(volume: dicom.Volume, data: xr.DataArray, pyramid: Sequence[xr
                 color=color,
                 histogram=histogram,
                 clim=(float(clim[0]), float(clim[1])),
-                echo_time=None if volume.rgb else volume.channels[index][1],
             )
         )
     return specs
 
 
 def channel_anchors(volume: dicom.Volume, specs: Sequence[ChannelSpec]) -> list[CoordinateAnchorInput]:
-    """Label and histogram per channel, and its echo time when the series has several."""
-    several = modality(volume) == "MR" and len({spec.echo_time for spec in specs}) > 1
+    """Per channel its label, its histogram and what its values are of."""
     return [
         CoordinateAnchorInput(
             axis_anchors=(AxisAnchorInput(axis="c", value=spec.index),),
             value_histogram=spec.histogram,
             label=LabelInput(label=spec.label),
-            mr=MrStateInput(echo_time=qty(spec.echo_time, "ms")) if several and spec.echo_time is not None else None,
+            meaning=meaning(volume, spec.index),
         )
         for spec in specs
     ]
@@ -686,7 +524,7 @@ def read_volumes(paths: Sequence[str]) -> list[dicom.Volume]:
     name="Convert DICOM to Datasets",
     description=(
         "Read a DICOM file, or a zip of a whole study, and upload one pyramided dataset "
-        "per series, with its MR or CT scanner state, placed in the patient frame."
+        "per series, with its MR or CT scanner and how it recorded it, placed in the patient frame."
     ),
     collections=["conversion"],
     logo=logo_of("convert_dicom_to_datasets"),
@@ -768,17 +606,21 @@ def convert_dicom_to_datasets(
         is_volume = data.sizes["z"] > 1
         pyramid = build_pyramid(data, levels=levels, method=method)
         specs = channel_specs(volume, data, pyramid)
+        how = recorded(volume, volumes)
         dataset = mikro.create_array_dataset(
             data=pyramid[0],
             scales=scales_from(pyramid, method),
             name=name,
             axes=axes_for(data, long_names=AXIS_LONG_NAMES),
             anchors=[
-                acquisition_anchor(volume, source, keep_identifying, volumes),
+                acquisition_anchor(volume, source, keep_identifying),
                 origin_anchor(data, name),
                 *channel_anchors(volume, specs),
-                *diffusion_anchors(volume, data),
             ],
+            recorded_with=how.recorded_with,
+            recording=how.recording,
+            started_at=how.started_at,
+            stated=how.stated,
             source_files=[
                 SourceFileInput(
                     file=source.id,

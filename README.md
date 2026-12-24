@@ -40,28 +40,42 @@ returns one dataset per series.
   - Faces are not removed.
 - **Knowledge graph**: give a `specimen` (the patient) and every series MEASURES it, in the
   given `measurement` event or one new event per study of the file.
-- **Scanner state**: `Modality` picks the spoke on the whole-dataset anchor. MR: field
-  strength, sequence, TR, TE, TI, flip angle, phase encoding axis, acceleration. CT: tube
-  voltage and current, exposure, kernel, pitch, gantry tilt, slice thickness, distances,
-  CTDIvol. Scanner, coil and protocol tags ride along as device settings.
-- **Hardware** (MR, `hardware.py`): one scanner per study in typed parts (system, magnet, every
-  coil its series used), stored once by its content. Each series says which coils it used, and
-  each step of its pulse train names the coil that did it.
-- **Pulse train** (MR, `pulse_train.py`): what was done to the spins, in order: preparation
-  (inversion, fat suppression, ...), excitation, diffusion, refocusing, one readout per echo,
-  spoiling. Read from the enhanced tags, or from DICOM's own codes in classic files. A step no
-  tag states is marked inferred (a spin echo's refocusing pulse, an inversion known by its time
-  only); a preparation is listed as not used only where the header says so.
-- **Per channel / volume**: each echo's TE on its `c` anchor; each diffusion volume's b-value
-  and direction (scanner RAS) on its `t` anchor, or on the whole dataset when it is one volume.
+- **Hardware** (`hardware.py`): one scanner per study in typed parts (MR: system, magnet, gradients,
+  table, every coil its series used; CT: system, tube, gantry, table, detector), stored once by its
+  content. What each part was set to is in the recording.
+- **Recording** (`dicom_recording.py`): how the scanner made the series, as blocks in each other.
+  The image was calculated, so it is a RECONSTRUCTION, around the blocks that read the raw data:
+
+  | | from the outside in |
+  |---|---|
+  | MR 2D | volumes, averages, repetitions (one per TR), slices, then one repetition |
+  | MR 3D | volumes, averages, repetitions, then one repetition; the slices are a raw axis, `kz` |
+  | CT | volumes, slices, one read of all projections; a spiral has no slices of its own |
+
+  - **One repetition** is preparations (inversion at -TI, fat suppression, ...), the excitation all
+    times count from, diffusion or flow gradients, one read per echo at its TE, spoiling.
+  - **Raw axes** say what they became, how many lines were read, the acceleration, and whether
+    phase encoding ran backwards (Siemens and newer GE files).
+  - **Slice times** and multiband (Siemens, UIH), and when each volume began.
+  - **Per volume or slice**: b-values and directions (scanner RAS) are lists over `t`; a tube
+    current that follows the body is one over `z`.
+  - What no tag states is left out: a spin echo's refocusing pulse, the order lines were read in.
+- **What the scanner says of itself** (`stated`): what it calls the sequence, its family and
+  options, SAR, B1 rms, dB/dt; the CT's dose index, dose-length product, tube charge.
+- **What values are** (each channel's anchor): magnitude, phase, real, imaginary, a field map, or
+  attenuation in Hounsfield units.
 - **Header**: the first file's standard tags as acquisition metadata. Patient, physician and
   institution tags, private tags and nested sequences are left out; `keep_identifying` keeps
   the named ones.
 
 ## What it does not
 
-- Phase-encoding polarity, readout time and slice timing are vendor-private: convert with
-  dcm2niix and use the NIfTI converter with its sidecar when those matter.
+- GE's slice times, and in older files its phase-encoding polarity, are worked out from private
+  protocol data: left out here. The same goes for the readout time of echo-planar scans. Convert
+  with dcm2niix and use the NIfTI converter with its sidecar when those matter.
+- The raw data (k-space, projections) is not in a DICOM file: the recording only says what it was.
+- How much of k-space a partial Fourier scan read is not said, only that it was one.
+- When a series began is only said where the file names its time zone; the header is kept either way.
 - GE and classic Canon diffusion directions are left out (b-values are kept): GE's are not in the
   patient frame, and which frame Canon's are in is not settled.
 - GE's delay between volumes is private: the repetition time is the tag's, without it.
@@ -73,7 +87,8 @@ returns one dataset per series.
 
 dcm2niix's reading of the public `neurolabusc/dcm_qa*` scans: GE, Siemens (mosaic, classic, XA
 enhanced), Philips, Canon, UIH, and CT with gantry tilt. Position, field strength, frequency, TR,
-TE, TI, flip angle, acceleration, phase encoding, b-values and directions, and the CT exposure.
+TE, TI, flip angle, acceleration, phase encoding and its polarity, slice times, multiband, b-values
+and directions, and the CT exposure.
 
 - `uv run pytest` checks one or more series per vendor, as sent and de-identified. The fixtures
   hold the real headers with blank pixels (`tests/data`; the scans are BSD 2-Clause, (c) Chris

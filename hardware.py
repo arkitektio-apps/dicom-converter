@@ -1,7 +1,8 @@
-"""The MR scanner behind a study, in typed parts.
+"""The scanner behind a study, in typed parts.
 
-One scanner per system and field strength, with every coil its series used, so a series that
-swaps the coil is not another scanner: which coils it used is its own state.
+One MR scanner per system and field strength, with every coil its series used, so a series that
+swaps the coil is not another scanner: which it used is in its recording. A coil the header does
+not name is there all the same: something transmitted, and something listened.
 """
 
 import re
@@ -9,17 +10,25 @@ from collections.abc import Sequence
 from typing import Any
 
 from mikro.api.schema import (
-    DeviceComponentStateInput,
+    CtDetectorInput,
+    CtFilterInput,
+    CtGantryInput,
+    CtHardwareInput,
+    CtScannerInput,
+    CtTableInput,
+    CtTubeInput,
     MrCoilInput,
     MrCoilType,
+    MrGradientInput,
     MrHardwareInput,
     MrMagnetInput,
     MrScannerInput,
+    MrTableInput,
 )
 
 import dicom
-from converter_metadata import text
 from quantity import field_strength
+from recorded import text
 
 
 def _said(volume: dicom.Volume, keyword: str) -> str | None:
@@ -31,15 +40,15 @@ def _coil_id(name: str) -> str:
     return "coil-" + (re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "unnamed")
 
 
-def transmit_coil(volume: dicom.Volume) -> str | None:
-    """The transmit coil's id in the scanner, when the header names it."""
+def transmit_coil(volume: dicom.Volume) -> str:
+    """The transmit coil's id in the scanner."""
     name = _said(volume, "TransmitCoilName")
-    return _coil_id(name) if name else None
+    return _coil_id(name) if name else "transmit"
 
 
-def receive_coil(volume: dicom.Volume) -> str | None:
+def receive_coil(volume: dicom.Volume) -> str:
     name = _said(volume, "ReceiveCoilName")
-    return _coil_id(name) if name else None
+    return _coil_id(name) if name else "receive"
 
 
 def _system(volume: dicom.Volume) -> tuple[str | None, ...]:
@@ -62,8 +71,6 @@ def scanner(volume: dicom.Volume, study: Sequence[dicom.Volume]) -> MrHardwareIn
             (transmit_coil(other), "transmits", "TransmitCoil"),
             (receive_coil(other), "receives", "ReceiveCoil"),
         ):
-            if id_ is None:
-                continue
             coil = coils.setdefault(id_, {"id": id_, "label": _said(other, f"{prefix}Name")})
             coil[does] = True  # seen doing it; never seen is not "cannot"
             kind = MrCoilType.__members__.get(_said(other, f"{prefix}Type") or "")
@@ -76,12 +83,25 @@ def scanner(volume: dicom.Volume, study: Sequence[dicom.Volume]) -> MrHardwareIn
         components=(
             MrScannerInput(id="scanner", manufacturer=manufacturer, model=model, serial_number=serial),
             *([MrMagnetInput(id="magnet", field_strength=field)] if field else []),
+            MrGradientInput(id="gradients"),
             *(MrCoilInput(**coils[id_]) for id_ in sorted(coils)),
+            MrTableInput(id="table"),
         )
     )
 
 
-def engaged(volume: dicom.Volume) -> tuple[DeviceComponentStateInput, ...]:
-    """The coils this series used."""
-    used = dict.fromkeys(id_ for id_ in (transmit_coil(volume), receive_coil(volume)) if id_)
-    return tuple(DeviceComponentStateInput(component=id_, engaged=True) for id_ in used)
+def ct_scanner(volume: dicom.Volume) -> CtHardwareInput:
+    manufacturer, model, serial, _ = _system(volume)
+    filter_, material = _said(volume, "FilterType"), _said(volume, "FilterMaterial")
+    if filter_ and filter_.upper() in ("NONE", "NO FILTER"):
+        filter_ = None
+    return CtHardwareInput(
+        components=(
+            CtScannerInput(id="scanner", manufacturer=manufacturer, model=model, serial_number=serial),
+            CtTubeInput(id="tube"),
+            *([CtFilterInput(id="filter", label=filter_, material=material)] if filter_ or material else []),
+            CtGantryInput(id="gantry"),
+            CtTableInput(id="table"),
+            CtDetectorInput(id="detector"),
+        )
+    )

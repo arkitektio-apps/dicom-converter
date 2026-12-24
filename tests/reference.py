@@ -1,22 +1,24 @@
 """Holds what the converter writes against dcm2niix's own reading of the same files.
 
 A reference is one image dcm2niix made (its sidecar, its affine, its b-values). Checked is what
-is sent to mikro: the anchors, not the reader's internals.
+is sent to mikro: the instrument, the recording and the claims, not the reader's internals.
 """
 
 import json
 import math
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+from kanne.scalars import GenericQuantity
 
 import app as M
 import dicom
+import dicom_recording as D
 
-#: Our state's field -> the sidecar's key, and the factor to our unit.
+#: What we say -> the sidecar's key, and the factor to our unit.
 MR = {
     "field_strength": ("MagneticFieldStrength", "T", 1),
     "imaging_frequency": ("ImagingFrequency", "MHz", 1),
@@ -25,10 +27,10 @@ MR = {
     "flip_angle": ("FlipAngle", "deg", 1),
 }
 CT = {
-    "tube_voltage": ("KVP", "kV", 1),
-    "tube_current": ("XRayTubeCurrent", "mA", 1),
+    "voltage": ("KVP", "kV", 1),
+    "current": ("XRayTubeCurrent", "mA", 1),
     "exposure_time": ("ExposureTime", "ms", 1000),
-    "exposure": ("XRayExposure", "mA*s", 1),
+    "tube_charge": ("XRayExposure", "mA*s", 1),
     "slice_thickness": ("SliceThickness", "mm", 1),
 }
 SIDECAR = sorted(
@@ -37,15 +39,85 @@ SIDECAR = sorted(
         "Modality", "Manufacturer", "SeriesNumber", "SeriesDescription", "EchoTime", "ConvolutionKernel",
         "MRAcquisitionType", "InPlanePhaseEncodingDirectionDICOM", "ParallelReductionFactorInPlane",
         "PixelBandwidth", "EchoTrainLength", "NumberOfAverages", "PartialFourier", "SpoilingState", "MTState",
-        "PulseSequenceType",
+        "PulseSequenceType", "SliceTiming", "MultibandAccelerationFactor", "PhaseEncodingDirection",
     }
 )  # fmt: skip
 #: MHz per tesla for hydrogen: a frequency in the wrong unit is nowhere near it.
 LARMOR = 42.577
 
 
-def amount(quantity: Any, unit: str) -> float | None:
-    return None if quantity is None else float(quantity.to(unit).magnitude)
+#: dcm2niix's sign counts along its own image, whose rows run the other way.
+REVERSED = {"i": False, "i-": True, "j": True, "j-": False}
+
+
+def amounts(value: Any, unit: str | None = None) -> list[float | None]:
+    """What a value of a recording says: one, or one per position of the axes it lists."""
+    if value is None:
+        return []
+    if value.kind == "LIST":
+        scale = 1.0 if unit is None else float(GenericQuantity(f"1 {value.unit}").to(unit).magnitude)
+        return [None if n is None else n * scale for n in value.numbers]
+    if unit is None:
+        return [value.number]
+    return [float(value.quantity.to(unit).magnitude)]
+
+
+class Told:
+    """What a series' instrument, recording and claims say, by what was asked."""
+
+    def __init__(self, volume: dicom.Volume, study: Sequence[dicom.Volume] = ()) -> None:
+        self.how = D.recorded(volume, study)
+        self.blocks = list(self._under(self.how.recording)) if self.how.recording else []
+
+    def _under(self, block: Any) -> Iterator[Any]:
+        yield block
+        for inner in getattr(block, "do", None) or ():
+            yield from self._under(inner)
+
+    def held(self, name: str) -> Any:
+        """The one value a setting has in the whole recording, named ones included."""
+        for block in self.blocks:
+            for part in getattr(block, "settings", None) or ():
+                if (value := getattr(part, name, None)) is not None:
+                    return value
+                for one in part.named or ():
+                    if one.name == name:
+                        return one.value
+        return None
+
+    def holds(self, role: str) -> list[Any]:
+        return [b for b in self.blocks if b.kind == "HOLD" and b.role is not None and b.role.value == role]
+
+    def reads(self) -> list[Any]:
+        return [b for b in self.blocks if b.kind == "READ"]
+
+    def loop(self, name: str) -> Any:
+        """The loop of this name, or over this axis."""
+        for block in self.blocks:
+            if block.kind == "LOOP" and (block.name == name or any(one.axis == name for one in block.over or ())):
+                return block
+        return None
+
+    def raw(self) -> tuple[Any, ...]:
+        return next((block.axes for block in self.blocks if block.kind == "RECONSTRUCTION"), ())
+
+    def kernel(self) -> str | None:
+        return next((block.kernel for block in self.blocks if block.kind == "RECONSTRUCTION"), None)
+
+    def claim(self, kind: str, of: str | None = None) -> Any:
+        return next((c.value for c in self.how.stated or () if c.kind.value == kind and c.of == of), None)
+
+    def said(self, kind: str, of: str | None = None) -> str:
+        value = self.claim(kind, of)
+        return "" if value is None else value.text
+
+    def magnet(self) -> Any:
+        parts = self.how.recorded_with.mr.hardware.components
+        return next((part.field_strength for part in parts if part.kind == "MAGNET"), None)
+
+    def paced(self) -> Any:
+        """The repetition time: how often the innermost loop that keeps time turned."""
+        return next((b.every for b in reversed(self.blocks) if b.kind == "LOOP" and b.every is not None), None)
 
 
 def corners(affine: np.ndarray, shape: Sequence[int]) -> np.ndarray:
@@ -130,86 +202,135 @@ def problems(reference: dict[str, Any], volumes: Sequence[dicom.Volume]) -> list
     return min(found, key=len)  # studies in one folder reuse series numbers
 
 
-def disagreements(reference: dict[str, Any], volume: dicom.Volume) -> list[str]:
-    said, out = reference["sidecar"], []
-    data = M.data_array(volume)
-    corner = data.isel(y=slice(0, 2), x=slice(0, 2))
-    whole = M.CoordinateAnchorInput(
-        axis_anchors=(),
-        mr=M.mr_state(volume) if M.modality(volume) == "MR" else None,
-        ct=M.ct_state(volume) if M.modality(volume) == "CT" else None,
-    )
-    state = whole.mr or whole.ct
-    if state is None:
-        return [f"no scanner state for {M.modality(volume)}"]
+def told(asked: str, unit: str, by: Told) -> list[float | None]:
+    if asked == "field_strength":
+        strength = by.magnet()
+        return [] if strength is None else [float(strength.to(unit).magnitude)]
+    if asked == "repetition_time":
+        return amounts(by.paced(), unit)
+    if asked == "inversion_time":
+        return [-t for hold in by.holds("INVERSION") for t in amounts(hold.at, unit) if t is not None]
+    if asked == "exposure_time":
+        return amounts(by.held("exposure_time") or next((read.duration for read in by.reads()), None), unit)
+    if asked in ("tube_charge", "slice_thickness"):
+        return amounts(by.claim(asked.upper()), unit)
+    return amounts(by.held(asked), unit)
 
-    for field, (key, unit, factor) in (MR if whole.mr else CT).items():
-        ours = amount(getattr(state, field), unit)
+
+def disagreements(reference: dict[str, Any], volume: dicom.Volume) -> list[str]:
+    said, out, by = reference["sidecar"], [], Told(volume)
+    if by.how.recorded_with is None:
+        return [f"nothing is known of a {M.modality(volume)} scanner"]
+    is_mr = by.how.recorded_with.kind == "MR"
+    if by.how.recording is None:
+        return [] if volume.rgb else ["no recording"]
+
+    for asked, (key, unit, factor) in (MR if is_mr else CT).items():
         if key not in said:  # dcm2niix leaves out what it does not trust; ours is checked below
             continue
-        if ours is None or not math.isclose(ours, said[key] * factor, rel_tol=1e-5, abs_tol=1e-6):
-            out.append(f"{field}: {ours} {unit}, not {said[key] * factor:g}")
+        ours = told(asked, unit, by)
+        # A setting that changed along the body: dcm2niix tells one slice's.
+        if not any(one is not None and math.isclose(one, said[key] * factor, rel_tol=1e-5, abs_tol=1e-6) for one in ours):
+            out.append(f"{asked}: {ours} {unit}, not {said[key] * factor:g}")
 
-    if whole.ct:
-        if "ConvolutionKernel" in said and state.convolution_kernel != said["ConvolutionKernel"]:
-            out.append(f"convolution_kernel: {state.convolution_kernel}, not {said['ConvolutionKernel']}")
+    if not is_mr:
+        if "ConvolutionKernel" in said and by.kernel() != said["ConvolutionKernel"]:
+            out.append(f"kernel: {by.kernel()}, not {said['ConvolutionKernel']}")
         return out
 
-    field, frequency = amount(state.field_strength, "T"), amount(state.imaging_frequency, "MHz")
+    [field] = told("field_strength", "T", by) or [None]
+    [frequency] = told("imaging_frequency", "MHz", by) or [None]
     if field and frequency and not math.isclose(frequency, field * LARMOR, rel_tol=0.05):
         out.append(f"imaging_frequency: {frequency} MHz is not hydrogen at {field} T")
-    # Unsaid means not accelerated, and the reference says 1.
-    if abs((state.in_plane_acceleration or 1) - said.get("ParallelReductionFactorInPlane", 1)) > 0.01:
-        out.append(f"in_plane_acceleration: {state.in_plane_acceleration}, not {said['ParallelReductionFactorInPlane']}")
-    kind = {"2D": "TWO_D", "3D": "THREE_D"}.get(said.get("MRAcquisitionType", ""))
-    if kind and (state.acquisition is None or state.acquisition.value != kind):
-        out.append(f"acquisition: {state.acquisition}, not {kind}")
-    axis = {"ROW": "x", "COL": "y"}.get(said.get("InPlanePhaseEncodingDirectionDICOM", ""))
-    if axis and (state.phase_encoding is None or state.phase_encoding.axis != axis):
-        out.append(f"phase_encoding: {state.phase_encoding}, not {axis}")
-
     if "EchoTime" in said:
-        channels = M.channel_anchors(volume, M.channel_specs(volume, corner, [corner]))
-        echoes = [amount(a.mr.echo_time, "ms") for a in channels if a.mr] or [amount(state.echo_time, "ms")]
+        echoes = [time for read in by.reads() for time in amounts(read.at, "ms")]
         if not any(e is not None and math.isclose(e, said["EchoTime"] * 1000, rel_tol=1e-4) for e in echoes):
             out.append(f"echo_time: {echoes} ms, not {said['EchoTime'] * 1000:g}")
-
-    out.extend(train_disagreements(said, state))
+    out.extend(k_space_disagreements(said, by))
+    out.extend(slice_disagreements(said, by))
+    out.extend(train_disagreements(said, by))
     if "bval" in reference:
-        out.extend(diffusion_disagreements(reference, volume, corner))
+        out.extend(diffusion_disagreements(reference, volume, by))
     return out
 
 
-def train_disagreements(said: dict[str, Any], state: Any) -> list[str]:
-    """The pulse train against what dcm2niix says of the sequence."""
-    train, out = state.pulse_train, []
-    steps = {kind: [s for s in train.steps if s.kind == kind] for kind in ("PREPARE", "REFOCUS", "READ", "SPOIL")}
-    for read in steps["READ"]:
-        # Philips rounds its own tag to whole hertz.
-        bandwidth = amount(read.pixel_bandwidth, "Hz")
-        if "PixelBandwidth" in said and not math.isclose(bandwidth or 0, said["PixelBandwidth"], rel_tol=2e-3):
-            out.append(f"pixel_bandwidth: {bandwidth} Hz, not {said['PixelBandwidth']}")
-        if "EchoTrainLength" in said and read.echo_train_length != said["EchoTrainLength"]:
-            out.append(f"echo_train_length: {read.echo_train_length}, not {said['EchoTrainLength']}")
-        if said.get("PartialFourier", 1) < 1 and read.partial_fourier is False:
-            out.append("partial_fourier: said not to be, and it is")
-    if "NumberOfAverages" in said and train.averages != said["NumberOfAverages"]:
-        out.append(f"averages: {train.averages}, not {said['NumberOfAverages']}")
-    if said.get("SpoilingState") is not None and bool(steps["SPOIL"]) != said["SpoilingState"]:
-        out.append(f"spoiling: {bool(steps['SPOIL'])}, not {said['SpoilingState']}")
-    transfer = any(s.preparation.value == "MAGNETIZATION_TRANSFER" for s in steps["PREPARE"])
+def k_space_disagreements(said: dict[str, Any], by: Told) -> list[str]:
+    raw, out = {axis.name: axis for axis in by.raw()}, []
+    kind = said.get("MRAcquisitionType")
+    if kind and ("kz" in raw) != (kind == "3D"):
+        out.append(f"raw axes: {list(raw)}, of a {kind} scan")
+    phase = next((axis for name, axis in raw.items() if name != "kz"), None)
+    if phase is None or not phase.name.startswith("k"):
+        return out
+    # Unsaid means not accelerated, and the reference says 1.
+    if abs((phase.acceleration or 1) - said.get("ParallelReductionFactorInPlane", 1)) > 0.01:
+        out.append(f"acceleration: {phase.acceleration}, not {said['ParallelReductionFactorInPlane']}")
+    axis = {"ROW": "x", "COL": "y"}.get(said.get("InPlanePhaseEncodingDirectionDICOM", ""))
+    if axis and phase.becomes != (axis,):
+        out.append(f"phase encoding: along {phase.becomes}, not {axis}")
+    if "PhaseEncodingDirection" in said and phase.reversed != REVERSED[said["PhaseEncodingDirection"]]:
+        out.append(f"phase encoding: reversed {phase.reversed}, and it is {said['PhaseEncodingDirection']}")
+    return out
+
+
+def slice_disagreements(said: dict[str, Any], by: Told) -> list[str]:
+    out, slices = [], by.loop("z")
+    if "SliceTiming" in said and max(said["SliceTiming"]) > 0:
+        ours = amounts(slices and slices.starts, "s")
+        theirs = said["SliceTiming"]
+        if not ours:
+            out.append("slice times: none")
+        # dcm2niix takes UIH's from a clock it rounds to 8 ms.
+        elif len(ours) != len(theirs) or not any(np.allclose(ours, one, atol=0.016) for one in (theirs, theirs[::-1])):
+            out.append(f"slice times: {np.round(ours, 3).tolist()}, not {np.round(theirs, 3).tolist()}")
+    if "MultibandAccelerationFactor" in said:
+        ours = amounts(by.held("multiband_factor"))
+        if ours != [said["MultibandAccelerationFactor"]]:
+            out.append(f"multiband: {ours}, not {said['MultibandAccelerationFactor']}")
+    return out
+
+
+def train_disagreements(said: dict[str, Any], by: Told) -> list[str]:
+    """One repetition against what dcm2niix says of the sequence."""
+    out = []
+    # Philips rounds its own tag to whole hertz.
+    [bandwidth] = amounts(by.held("pixel_bandwidth"), "Hz") or [None]
+    if "PixelBandwidth" in said and not math.isclose(bandwidth or 0, said["PixelBandwidth"], rel_tol=2e-3):
+        out.append(f"pixel_bandwidth: {bandwidth} Hz, not {said['PixelBandwidth']}")
+    if "EchoTrainLength" in said and amounts(by.held("echo_train_length")) != [said["EchoTrainLength"]]:
+        out.append(f"echo_train_length: {amounts(by.held('echo_train_length'))}, not {said['EchoTrainLength']}")
+    partial = by.held("partial_fourier")
+    if said.get("PartialFourier", 1) < 1 and partial is not None and partial.flag is False:
+        out.append("partial_fourier: said not to be, and it is")
+    if "NumberOfAverages" in said:
+        loop = by.loop("average")
+        averages = loop.times if loop else (amounts(by.held("averages")) or [1])[0]
+        if averages != said["NumberOfAverages"]:
+            out.append(f"averages: {averages}, not {said['NumberOfAverages']}")
+    # Classic files only have a code for it, and no pulse of which one could say what it was.
+    spoiled = bool(by.holds("SPOILING")) or "SP" in by.said("SEQUENCE", "variant").split(", ")
+    if said.get("SpoilingState") is not None and spoiled != said["SpoilingState"]:
+        out.append(f"spoiling: {spoiled}, not {said['SpoilingState']}")
+    transfer = bool(by.holds("MAGNETIZATION_TRANSFER"))
     if said.get("MTState") is not None and transfer != said["MTState"]:
         out.append(f"magnetization transfer: {transfer}, not {said['MTState']}")
-    sequence = said.get("PulseSequenceType", "")
-    if ("Spin Echo" in sequence or "Gradient Echo" in sequence) and bool(steps["REFOCUS"]) != ("Spin Echo" in sequence):
-        out.append(f"refocusing: {bool(steps['REFOCUS'])}, but it is a {sequence}")
+    sequence, family = said.get("PulseSequenceType", ""), by.said("SEQUENCE", "family")
+    # Classic echo-planar files do not say that their echo is a gradient's.
+    if ("Spin Echo" in sequence or "Gradient Echo" in sequence) and ("SPIN_ECHO" in family) != ("Spin Echo" in sequence):
+        out.append(f"family: {family}, but it is a {sequence}")
     return out
 
 
-def diffusion_disagreements(reference: dict[str, Any], volume: dicom.Volume, data: Any) -> list[str]:
+def diffusion_disagreements(reference: dict[str, Any], volume: dicom.Volume, by: Told) -> list[str]:
     """Every weighted volume of the reference is a volume here, with its b-value and direction."""
-    states = [M.mr_state(volume), *(anchor.mr for anchor in M.diffusion_anchors(volume, data))]
-    ours = [(amount(s.diffusion.b_value, "s/mm**2"), s.diffusion.direction) for s in states if s and s.diffusion]
+    times = volume.data.shape[0]
+
+    def each(name: str, unit: str | None = None) -> list[float | None]:
+        values = amounts(by.held(name), unit) or [None]
+        return values if len(values) == times else values * times
+
+    along = zip(each("direction_x"), each("direction_y"), each("direction_z"))
+    ours = [(b, None if None in way else way) for b, way in zip(each("b_value", "s/mm**2"), along)]
     undirected = re.match("GE|CANON", str(volume.header.get("Manufacturer")))
     out, spare = [], list(ours)
     vectors = directions(reference["bvec"], reference["affine"])

@@ -6,6 +6,7 @@ along the plane normal; ``affine`` maps ``(x, y, z)`` to patient LPS millimetres
 
 from __future__ import annotations
 
+import datetime
 import logging
 import math
 import re
@@ -97,6 +98,69 @@ def acceleration_of(ds: Any) -> float | None:
     return round(1 / asset, 2) if asset else None
 
 
+def moment(value: Any) -> datetime.datetime | None:
+    """A DICOM DT: ``YYYYMMDDHHMMSS.FFFFFF``, with ``&ZZXX`` where the zone is stated."""
+    match = re.fullmatch(r"(\d{14})(?:\.(\d{1,6})\d*)?([+-]\d{4})?", str(value or "").strip())
+    if match is None:
+        return None
+    whole, fraction, zone = match.groups()
+    try:
+        return datetime.datetime.strptime(f"{whole}{fraction or '0'}{zone or ''}", f"%Y%m%d%H%M%S%f{'%z' if zone else ''}")
+    except ValueError:
+        return None
+
+
+def acquired_at(ds: Any, frame: int | None = None) -> datetime.datetime | None:
+    """When the data of one image began to be read, as far as the header knows."""
+    if frame is not None:
+        return moment(functional(ds, frame, "FrameContentSequence", "FrameAcquisitionDateTime"))
+    zone = str(ds.get("TimezoneOffsetFromUTC") or "")
+    day, time = (str(ds.get(keyword) or "").strip() for keyword in ("AcquisitionDate", "AcquisitionTime"))
+    return (moment(f"{day}{time}{zone}") if day and time else None) or moment(ds.get("AcquisitionDateTime"))
+
+
+def slice_offsets(ds: Any) -> list[float] | None:
+    """When each tile of a Siemens mosaic was excited, in seconds from its first."""
+    times = private(ds, 0x0019, 0x1029, "floats")
+    if times is None:
+        return None
+    # A few are a hair below 0. One close to a whole day was read before the clock it counts from.
+    said = [max(float(time), 0.0) / 1000 for time in ([times] if isinstance(times, (int, float)) else times)]
+    return said if max(said, default=0) < 43_200 else None
+
+
+def multiband_of(ds: Any) -> int | None:
+    """How many slices GE excited at once, which it keeps to itself."""
+    said = private(ds, 0x0043, 0x10B6, "text")
+    first = number(first_of(said))
+    return int(first) if first and first >= 1 else None
+
+
+def first_of(value: Any) -> Any:
+    """The first of several values, however they arrived."""
+    return value.split("\\")[0] if isinstance(value, str) else first(value)
+
+
+def phase_reversed(ds: Any) -> bool | None:
+    """Whether phase encoding ran against its axis, where Siemens or GE say it."""
+    maker = str(ds.get("Manufacturer", "")).upper()
+    if (0x0029, 0x1010) in ds:
+        from nibabel.nicom import csareader
+
+        try:
+            csa = csareader.get_csa_header(ds, "image")
+            positive = csa and csareader.get_scalar(csa, "PhaseEncodingDirectionPositive")
+        except (csareader.CSAReadError, struct.error, KeyError, ValueError, TypeError):
+            return None
+        return None if positive is None else not positive
+    order = str(find(ds, "RectilinearPhaseEncodeReordering"))
+    if order not in ("LINEAR", "REVERSE_LINEAR"):
+        return None
+    if maker.startswith("GE"):  # it counts them from the other end
+        return order == "LINEAR"
+    return order == "REVERSE_LINEAR" if maker.startswith("SIEMENS") else None
+
+
 KINDS = {
     "M": "magnitude",
     "MAGNITUDE": "magnitude",
@@ -134,6 +198,11 @@ class Frame:
     order: tuple[float, ...]
     slope: float
     intercept: float
+    source: Any = None  # its file's header
+    #: When its data began to be read.
+    acquired: datetime.datetime | None = None
+    #: The same in seconds from the first of its volume, where that is said by itself.
+    offset: float | None = None
 
 
 @dataclass
@@ -147,6 +216,13 @@ class Volume:
     rgb: bool
     positioned: bool  # False: no patient position, the affine is pixel spacing alone
     files: int
+    #: Per z: the header of its first image.
+    sources: list[Any] = field(default_factory=list)
+    #: When the first data was read, and per t the seconds until its volume began.
+    began: datetime.datetime | None = None
+    starts: np.ndarray | None = None
+    #: Per z, seconds from its volume's beginning, where every volume went the same way.
+    offsets: np.ndarray | None = None
     notes: list[str] = field(default_factory=list)
 
 
@@ -257,6 +333,8 @@ def uih_tiles(ds: Any) -> list[Frame] | None:
             order=(number(ds.get("AcquisitionNumber")) or 0.0, number(ds.get("InstanceNumber")) or 0.0),
             slope=number(ds.get("RescaleSlope")) or 1.0,
             intercept=number(ds.get("RescaleIntercept")) or 0.0,
+            source=ds,
+            acquired=acquired_at(item),
         )
         for k, item in enumerate(slices)
     ]
@@ -276,6 +354,10 @@ def mosaic_frames(ds: Any) -> list[Frame] | None:
     origin, step = affine[:3, 3], affine[:3, 2]
     b, vector = diffusion_of(ds, None)
     order = (number(ds.get("AcquisitionNumber")) or 0.0, number(ds.get("InstanceNumber")) or 0.0)
+    offsets = slice_offsets(ds)
+    if offsets is None or len(offsets) < count:
+        offsets = [None] * count
+    acquired = acquired_at(ds)
     return [
         Frame(
             path=ds.filename,
@@ -289,6 +371,9 @@ def mosaic_frames(ds: Any) -> list[Frame] | None:
             order=order,
             slope=number(ds.get("RescaleSlope")) or 1.0,
             intercept=number(ds.get("RescaleIntercept")) or 0.0,
+            source=ds,
+            acquired=acquired,
+            offset=offsets[k],
         )
         for k in range(count)
     ]
@@ -320,6 +405,8 @@ def frames_of(ds: Any) -> list[Frame]:
                     slope=number(functional(ds, index, "PixelValueTransformationSequence", "RescaleSlope")) or 1.0,
                     intercept=number(functional(ds, index, "PixelValueTransformationSequence", "RescaleIntercept"))
                     or 0.0,
+                    source=ds,
+                    acquired=acquired_at(ds, index),
                 )
             )
         return frames
@@ -345,6 +432,8 @@ def frames_of(ds: Any) -> list[Frame]:
             ),
             slope=number(ds.get("RescaleSlope")) or 1.0,
             intercept=number(ds.get("RescaleIntercept")) or 0.0,
+            source=ds,
+            acquired=acquired_at(ds),
         )
     ]
 
@@ -388,6 +477,39 @@ class _Pixels:
             r, c = divmod(frame.index, frame.tiles[1])
             return array[r * rows : (r + 1) * rows, c * columns : (c + 1) * columns]
         return array if frame.index is None or array.ndim == 2 else array[frame.index]
+
+
+#: Slice times that moved no more than this from one volume to the next, in seconds, are the same.
+SAME_TIME = 0.006
+#: A clock of whole seconds tells volumes apart that are at least this far from each other, in seconds.
+COARSE = 10
+
+
+def timing(
+    frames: Sequence[Sequence[Frame]],
+) -> tuple[datetime.datetime | None, np.ndarray | None, np.ndarray | None]:
+    """Of the images ``[z][t]``: when the first began, when each volume did, and each slice in it.
+
+    A time every image has alike is the series', and says nothing of either."""
+    offsets = np.array([[np.nan if f.offset is None else f.offset for f in row] for row in frames]).T  # (t, z)
+    stated = offsets[~np.isnan(offsets).any(axis=1)]
+    moments = [[f.acquired for f in row] for row in frames]
+    known = [one for row in moments for one in row if one is not None]
+    began = starts = None
+    if known and len(known) == sum(map(len, moments)):
+        began = min(known)
+        seconds = np.array([[(one - began).total_seconds() for one in row] for row in moments]).T
+        starts = seconds.min(axis=1)
+        whole = all(one.microsecond == 0 for one in known)
+        if not len(stated) and not whole:
+            stated = seconds - starts[:, None]
+        if np.ptp(starts) == 0 or (whole and np.diff(np.sort(starts)).min() < COARSE):
+            starts = None
+    if len(stated) > 1 and np.ptp(stated, axis=0).max() > SAME_TIME and frames[0][0].offset is not None:
+        stated = stated[1:]  # Siemens counts some slices of a run's first volume from elsewhere
+    if not len(stated) or np.ptp(stated, axis=0).max() > SAME_TIME or np.ptp(stated) == 0:
+        return began, starts, None
+    return began, starts, np.median(stated, axis=0)
 
 
 def build_volume(headers: Sequence[Any]) -> Volume:
@@ -464,6 +586,7 @@ def build_volume(headers: Sequence[Any]) -> Volume:
     affine[:3, 3] = origin
 
     by_time = reference[:times]
+    began, starts, offsets = timing([depths[key][:times] for key in keys])
     # GE writes a zero b-value on scans that are not diffusion at all.
     weighted = any((f.b_value or 0.0) > 0.0 for f in by_time)
     return Volume(
@@ -480,5 +603,9 @@ def build_volume(headers: Sequence[Any]) -> Volume:
         or reference[0].tiles is not None
         or functional(ds, 0, "PlanePositionSequence", "ImagePositionPatient") is not None,
         files=len(headers),
+        sources=[depths[key][0].source for key in keys],
+        began=began,
+        starts=starts,
+        offsets=offsets,
         notes=notes,
     )

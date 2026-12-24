@@ -23,10 +23,12 @@ from pydicom.multival import MultiValue
 #: The private elements the reader needs, by group. Nothing else private is kept: vendors repeat
 #: names, serial numbers and study numbers in theirs.
 KEPT_PRIVATE: dict[int, frozenset[int]] = {
-    0x0019: frozenset({0x100C, 0x100E}),  # Siemens: b-value, direction
+    0x0019: frozenset({0x100C, 0x100E, 0x1029}),  # Siemens: b-value, direction, slice times
     0x0029: frozenset({0x1010}),  # Siemens: CSA image header (mosaics)
-    0x0043: frozenset({0x1039, 0x1083}),  # GE: b-value, acceleration
-    0x0051: frozenset({0x1011}),  # Siemens: acceleration
+    0x0043: frozenset({0x1039, 0x1083, 0x10B6}),  # GE: b-value, acceleration, multiband
+    0x0051: frozenset({0x100F, 0x1011}),  # Siemens: the coil's elements, acceleration
+    0x00E1: frozenset({0x1021}),  # Philips CT: dose-length product
+    0x01F1: frozenset({0x1027}),  # Philips CT: rotation time
     0x0065: frozenset({0x1009, 0x100D, 0x1037, 0x1051}),  # UIH: b-value, acceleration, direction, tiled slices
     0x2001: frozenset({0x1003, 0x1004}),  # Philips: b-value, its kind
     0x2005: frozenset({0x10B0, 0x10B1, 0x10B2}),  # Philips: direction

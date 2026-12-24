@@ -1,14 +1,14 @@
 [project]
 name = "dicom-converter"
 version = "0.1.0"
-description = "Converts DICOM series (MR, CT) into mikro datasets with their scanner state, placed in the patient frame"
+description = "Converts DICOM series (MR, CT) into mikro datasets with their scanner and how it recorded them, placed in the patient frame"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "arkitekt[all]>=19.9.0",
     "dask[array]>=2026.8.0",
     "kanne>=2.7.0",
-    "mikro>=16.5.0",
+    "mikro>=16.6.0",
     "nibabel>=5.3",
     "pydicom>=3.0",
     "python-gdcm>=3.0.24",

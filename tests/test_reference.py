@@ -18,7 +18,6 @@ import pydicom
 import pytest
 import reference as R
 
-import app as M
 import deid
 import dicom
 
@@ -35,20 +34,29 @@ KNOWN = {
     "epiRT_IntDesHB3_GD55_7": "repetition_time",
     "fMRI_Multiphase_Des_0.35Delay_3": "repetition_time",
     # Philips keeps the SENSE factor in a private sequence that is not read: left unsaid.
-    "DT_HIGH_32DIR_SENSE_1201": "in_plane_acceleration",
-    "WIP_dti_ax_601": "in_plane_acceleration",
+    "DT_HIGH_32DIR_SENSE_1201": "acceleration",
+    "WIP_dti_ax_601": "acceleration",
     # Unevenly spaced slices: placed at the mean step, with a note in the metadata.
     "_2": "no volume lies",
     "unequal_classic_0_14": "no volume lies",
     "unequal_classic_descending_0_15": "no volume lies",
-    # A CSA header cut short: its b-value cannot be read.
-    "csa_vector_truncated_2": "diffusion volume 0",
+    # Three slices of a made-up file that all have the time 0: taken for a time nobody wrote down.
+    "csa_vector_complete_1": "multiband",
+    # The same, and a CSA header cut short: its b-value cannot be read.
+    "csa_vector_truncated_2": ("multiband", "diffusion volume 0"),
+}
+#: What a vendor keeps to itself, and so is left unsaid. Not one of these may be said wrong.
+UNSAID = {
+    "GE": ("slice times: none", "phase encoding: reversed None"),
+    # Old mosaics have no slice times at all: dcm2niix works them out of the protocol.
+    "Siemens": ("slice times: none",),
 }
 
 
 def unexplained(reference: dict, volumes: list[dicom.Volume]) -> list[str]:
     known = KNOWN.get(reference["name"])
-    return [f"{reference['name']}: {said}" for said in R.problems(reference, volumes) if not known or not said.startswith(known)]
+    expected = (*((known,) if isinstance(known, str) else known or ()), *UNSAID.get(reference["sidecar"].get("Manufacturer"), ()))
+    return [f"{reference['name']}: {said}" for said in R.problems(reference, volumes) if not said.startswith(expected or "\0")]
 
 
 @pytest.fixture(scope="module", params=sorted(REFERENCES))
@@ -131,12 +139,14 @@ def test_a_study_is_one_scanner_and_each_series_says_its_coils(tmp_path: Path) -
     volumes, _ = R.read(sorted(str(path) for path in tmp_path.iterdir()))
     for index, volume in enumerate(volumes):
         volume.header.ReceiveCoilName, volume.header.TransmitCoilName = f"Head {index}", "Body"
-    states = [M.mr_state(volume, volumes) for volume in volumes]
-    assert len(states) > 1
-    assert all(state.hardware == states[0].hardware for state in states)
-    parts = {part.id for part in states[0].hardware.components}
-    for index, state in enumerate(states):
-        assert {c.component for c in state.components} == {"coil-body", f"coil-head-{index}"}
-        named = {step.kind: step.component for step in state.pulse_train.steps}
-        assert (named["EXCITE"], named["READ"]) == ("coil-body", f"coil-head-{index}")
-        assert parts >= set(named.values()) - {None}
+    told = [R.Told(volume, volumes) for volume in volumes]
+    scanners = [by.how.recorded_with for by in told]
+    assert len(told) > 1
+    assert all(scanner == scanners[0] for scanner in scanners)
+    parts = {part.id for part in scanners[0].mr.hardware.components}
+    for index, by in enumerate(told):
+        [excitation] = by.holds("EXCITATION")
+        assert [one.part for one in excitation.settings] == ["coil-body"]
+        assert {read.part for read in by.reads()} == {f"coil-head-{index}"}
+        named = {one.part for block in by.blocks for one in getattr(block, "settings", None) or ()}
+        assert parts >= named

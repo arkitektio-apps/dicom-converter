@@ -1,6 +1,7 @@
 """Offline checks for what would go wrong silently: slices stacked in file order, a rescale
 dropped, and a patient-frame affine landing transposed or unflipped in the world."""
 
+import datetime
 import json
 from types import SimpleNamespace
 
@@ -54,7 +55,10 @@ def test_slices_stack_by_position_are_rescaled_and_land_in_ras(tmp_path):
 
     assert volume.data.shape == (1, 1, 3, 2, 3)
     assert volume.data[0, 0, :, 0, 0].tolist() == [-24, 76, 276]  # Hounsfield units, by depth
-    assert M.ct_state(volume).tube_voltage is not None
+    by = reference.Told(volume)
+    assert reference.amounts(by.held("voltage"), "kV") == [120]
+    assert [axis.becomes for axis in by.raw()] == [("y", "x"), ("y", "x")]
+    assert M.meaning(volume, 0).unit == "HU"
 
     matrix = np.asarray(M.world_affine(volume.affine))  # (z, y, x) -> (S, A, R)
     got = matrix[:, :3] @ np.array([2.0, 1.0, 2.0]) + matrix[:, 3]
@@ -72,8 +76,9 @@ def test_text_in_a_header_stays_text(tmp_path):
 
     header = json.loads(M.header_json(volume, SimpleNamespace(name="a.dcm", id="1"), False))["header"]
     assert (header["StudyTime"], header["DeviceSerialNumber"], header["KVP"]) == ("083015", "0012", 120)
-    scanner = next(d for d in M.ct_state(volume).devices if d.label == "scanner")
-    assert {s.name: s.text for s in scanner.settings} == {"DeviceSerialNumber": "0012", "SoftwareVersions": "15"}
+    assert header["SoftwareVersions"] == "15"
+    scanner = next(p for p in reference.Told(volume).how.recorded_with.ct.hardware.components if p.kind == "SCANNER")
+    assert scanner.serial_number == "0012"
 
 
 def test_a_compressed_file_reads_like_the_plain_one():
@@ -86,3 +91,34 @@ def test_a_compressed_file_reads_like_the_plain_one():
     for volumes, lost in compressed:
         assert not lost
         assert np.array_equal(volumes[0].data, plain[0][0].data)
+
+
+def frame(second=None, offset=None):
+    """An image of ``build_volume``'s stacks: only its times count here."""
+    midnight = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
+    acquired = None if second is None else midnight + datetime.timedelta(seconds=second)
+    return SimpleNamespace(acquired=acquired, offset=offset)
+
+
+def test_a_clock_of_whole_seconds_does_not_order_slices():
+    """GE writes whole seconds: slices a tenth apart would seem to begin in two heaps."""
+    fine = [[frame(z * 0.4 + t * 2.0) for t in range(3)] for z in range(5)]
+    _, starts, offsets = dicom.timing(fine)
+    assert starts.tolist() == [0.0, 2.0, 4.0]
+    assert np.allclose(offsets, [0, 0.4, 0.8, 1.2, 1.6])
+
+    coarse = [[frame(int(z * 0.4) + t * 2) for t in range(3)] for z in range(5)]
+    began, starts, offsets = dicom.timing(coarse)
+    assert began is not None and starts is None and offsets is None
+
+    far = [[frame(t * 60) for t in range(3)]]
+    assert dicom.timing(far)[1].tolist() == [0, 60, 120]
+
+
+def test_slice_times_that_differ_between_volumes_are_not_said():
+    alike = [[frame(offset=z * 0.1) for _ in range(3)] for z in range(3)]
+    assert np.allclose(dicom.timing(alike)[2], [0, 0.1, 0.2])
+    alike[1][0].offset = 2.6  # Siemens' first volume
+    assert np.allclose(dicom.timing(alike)[2], [0, 0.1, 0.2])
+    alike[1][2].offset = 2.6
+    assert dicom.timing(alike)[2] is None
