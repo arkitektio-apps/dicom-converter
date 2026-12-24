@@ -228,7 +228,7 @@ def nucleus(volume: dicom.Volume) -> MrNucleus | None:
 def _frequency(volume: dicom.Volume) -> str | None:
     """The tag is in MHz; UIH writes hertz into it. No scanner reaches 10 GHz."""
     value = _number(volume, "ImagingFrequency") or _number(volume, "TransmitterFrequency")
-    return qty(value, "Hz" if value is not None and value > 10_000 else "MHz")
+    return qty(value / 1e6 if value is not None and value > 10_000 else value, "MHz")
 
 
 def _is_3d(volume: dicom.Volume) -> bool:
