@@ -22,7 +22,6 @@ import xarray as xr
 from arkitekt import App, DescriptorOperator, Requires, Task, run
 from mikro import Mikro, build_pyramid, canonical, scales_from, space_3d
 from mikro.api.schema import (
-    AcquisitionMetadataInput,
     ArrayDataset,
     AxisAnchorInput,
     Blending,
@@ -151,6 +150,18 @@ def header_json(volume: dicom.Volume, file: File, identifying: bool) -> str:
     )
 
 
+def series_identifiers(volumes: Sequence[dicom.Volume]) -> list[str]:
+    """What names each volume within its file: its series UID, hashed, and which volume of that
+    series it is (a series that mixes grids makes several)."""
+    seen: dict[str, int] = {}
+    names = []
+    for volume in volumes:
+        name = uid_hash(text(tag(volume, "SeriesInstanceUID")))
+        seen[name] = seen.get(name, 0) + 1
+        names.append(name if seen[name] == 1 else f"{name}:{seen[name]}")
+    return names
+
+
 # ---------------------------------------------------------------------------
 # The array
 # ---------------------------------------------------------------------------
@@ -218,14 +229,14 @@ def placement(
         affine=world_affine(volume.affine),
         scale=None,
         key=key,
-        reference=f"mikro:event/{measurement}/frame/{frame_hash(original.get(frame, frame))}"
+        reference=f"mikro:event/{measurement}/frame/{uid_hash(original.get(frame, frame))}"
         if measurement and frame
         else None,
     )
 
 
-def frame_hash(uid: str) -> str:
-    """A frame UID as a reference may hold it: hashed, so no UID leaves the converter."""
+def uid_hash(uid: str) -> str:
+    """A UID as a reference may hold it: hashed, so no UID leaves the converter."""
     return hashlib.sha256(uid.encode()).hexdigest()[:24]
 
 
@@ -300,14 +311,6 @@ def modality(volume: dicom.Volume) -> str:
 # ---------------------------------------------------------------------------
 # Anchors
 # ---------------------------------------------------------------------------
-
-
-def acquisition_anchor(volume: dicom.Volume, file: File, identifying: bool = False) -> CoordinateAnchorInput:
-    """True of the whole dataset, so pinned to nothing."""
-    return CoordinateAnchorInput(
-        axis_anchors=(),
-        acquisition_metadata=AcquisitionMetadataInput(metadata_string=header_json(volume, file, identifying)),
-    )
 
 
 def origin_anchor(data: xr.DataArray, name: str) -> CoordinateAnchorInput:
@@ -595,7 +598,7 @@ def convert_dicom_to_datasets(
         raise ValueError(f"{file.name} holds no DICOM image series that stacks into a volume")
 
     series: list[tuple[dicom.Volume, ArrayDataset, list, bool]] = []
-    for position, volume in enumerate(volumes):
+    for position, (volume, identifier) in enumerate(zip(volumes, series_identifiers(volumes))):
         name = series_name(volume)
         start = 10 + 90 * position // len(volumes)
         task.progress(start, f"Uploading {name} {tuple(volume.data.shape)}")
@@ -607,13 +610,19 @@ def convert_dicom_to_datasets(
         pyramid = build_pyramid(data, levels=levels, method=method)
         specs = channel_specs(volume, data, pyramid)
         how = recorded(volume, volumes)
+        # The header is the file's to say: kept there, and the dataset carries no copy.
+        mikro.set_file_metadata(
+            file=source.id,
+            series_identifier=identifier,
+            format="dicom",
+            metadata_string=header_json(volume, source, keep_identifying),
+        )
         dataset = mikro.create_array_dataset(
             data=pyramid[0],
             scales=scales_from(pyramid, method),
             name=name,
             axes=axes_for(data, long_names=AXIS_LONG_NAMES),
             anchors=[
-                acquisition_anchor(volume, source, keep_identifying),
                 origin_anchor(data, name),
                 *channel_anchors(volume, specs),
             ],
@@ -624,6 +633,7 @@ def convert_dicom_to_datasets(
             source_files=[
                 SourceFileInput(
                     file=source.id,
+                    series_identifier=identifier,
                     # A rescale (CT's Hounsfield offset) was applied: no longer the file's values.
                     value_relation=ValueRelation.TRANSFORMED if volume.rescaled else ValueRelation.IDENTICAL,
                 )

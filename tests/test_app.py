@@ -81,6 +81,20 @@ def test_text_in_a_header_stays_text(tmp_path):
     assert scanner.serial_number == "0012"
 
 
+def test_each_volume_has_a_name_in_its_file_that_gives_no_uid_away():
+    one, other = generate_uid(), generate_uid()
+    volumes = []
+    for uid in (one, other, one):
+        header = pydicom.Dataset()
+        header.SeriesInstanceUID = uid
+        volumes.append(SimpleNamespace(header=header, sources=[]))
+    names = M.series_identifiers(volumes)
+    assert len(set(names)) == 3
+    assert names[2] == f"{names[0]}:2"
+    assert not any(one in name or other in name for name in names)
+    assert M.series_identifiers(volumes) == names
+
+
 def test_a_compressed_file_reads_like_the_plain_one():
     """Archives send JPEG 2000 and lossless JPEG; without a decoder the series was skipped."""
     plain, *compressed = (

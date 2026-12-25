@@ -68,7 +68,8 @@ returns one dataset per series.
 - **A contrast agent** is a fact about the patient, not the scanner: it is only in the header.
 - **What values are** (each channel's anchor): magnitude, phase, real, imaginary, a field map, or
   attenuation in Hounsfield units.
-- **Header**: the first file's standard tags as acquisition metadata. Patient, physician and
+- **Header**: the first file's standard tags, kept with the file (`setFileMetadata`), one record per
+  series under a hash of its UID. Patient, physician and
   institution tags, private tags and nested sequences are left out; `keep_identifying` keeps
   the named ones.
 
