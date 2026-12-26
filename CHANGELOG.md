@@ -2,6 +2,24 @@
 
 <!-- version list -->
 
+## v1.1.0 (2026-12-26)
+
+### Bug Fixes
+
+- The words for a trajectory and a CT mode are kept here, the client no longer has them
+  ([`9e3c61e`](https://github.com/arkitektio-apps/dicom-converter/commit/9e3c61ed299e68beafc3770faae7643c67a1a2c4))
+
+### Build System
+
+- Needs the mikro client 17.2, which keeps a file's header with the file
+  ([`3c86ca3`](https://github.com/arkitektio-apps/dicom-converter/commit/3c86ca317bcacda6552e5237ec00eb0687165408))
+
+### Features
+
+- What the file says of itself is kept with the file
+  ([`f50c909`](https://github.com/arkitektio-apps/dicom-converter/commit/f50c90938cc6e463738b914cbde9f6e40cd9bc8a))
+
+
 ## v1.0.0 (2026-12-25)
 
 ### Bug Fixes

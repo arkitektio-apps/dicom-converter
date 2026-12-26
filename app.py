@@ -56,7 +56,7 @@ from recorded import text
 logger = logging.getLogger(__name__)
 
 # The version of the app. A release is the commit tagged with it (v1.2.3).
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 app = App(
     "dicom-converter",
