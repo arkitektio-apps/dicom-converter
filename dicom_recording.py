@@ -24,11 +24,9 @@ import numpy as np
 from mikro.api.schema import (
     ClaimInput,
     ClaimKind,
-    CtAcquisitionKind,
     HoldInput,
     HoldRole,
     MrNucleus,
-    MrTrajectory,
     RawAxisInput,
     ReadInput,
     ReconstructedBy,
@@ -66,6 +64,10 @@ logger = logging.getLogger(__name__)
 
 #: DICOM's patient frame is LPS, the world here RAS.
 LPS_TO_RAS = np.diag([-1.0, -1.0, 1.0])
+
+#: The words of DICOM (0018,9032) and (0018,9302), which are also the ones mikro takes for the two claims.
+TRAJECTORIES = frozenset({"RECTILINEAR", "RADIAL", "SPIRAL"})
+CT_MODES = frozenset({"SEQUENCED", "SPIRAL", "CONSTANT_ANGLE", "STATIONARY", "FREE"})
 
 FOURIER, PROJECTION = ReconstructedBy.FOURIER, ReconstructedBy.PROJECTION
 
@@ -550,7 +552,7 @@ def _mr_claims(volume: dicom.Volume) -> tuple[ClaimInput, ...] | None:
     return (
             *(claim for of, said in sequence.items() for claim in _claim(ClaimKind.SEQUENCE, word(said), of=of)),
             *_claim(ClaimKind.SLICE_THICKNESS, _positive(volume, "SliceThickness", "mm") if _is_3d(volume) else None),
-            *_claim(ClaimKind.TRAJECTORY, word(trajectory if trajectory in MrTrajectory.__members__ else None)),
+            *_claim(ClaimKind.TRAJECTORY, word(trajectory if trajectory in TRAJECTORIES else None)),
             *_claim(ClaimKind.FLOW_COMPENSATED, constant(compensated)),
             *_claim(ClaimKind.SAR, _positive(volume, "SAR", "W/kg")),
             *_claim(ClaimKind.B1_RMS, _positive(volume, "B1rms", "uT")),
@@ -660,7 +662,7 @@ def _ct_claims(volume: dicom.Volume) -> tuple[ClaimInput, ...] | None:
     product = dicom.number(dicom.private(volume.header, 0x00E1, 0x1021, "text"))
     kind = str(_said(volume, "AcquisitionType"))
     return (
-            *_claim(ClaimKind.ACQUISITION_MODE, word(kind if kind in CtAcquisitionKind.__members__ else None)),
+            *_claim(ClaimKind.ACQUISITION_MODE, word(kind if kind in CT_MODES else None)),
             *_claim(ClaimKind.TUBE_CHARGE, _per_slice(volume, "Exposure", "mA*s"), part="tube"),
             *_claim(ClaimKind.PITCH, constant(_number(volume, "SpiralPitchFactor") or None), part="table"),
             *_claim(ClaimKind.ROW_WIDTH, _positive(volume, "SingleCollimationWidth", "mm"), part="detector"),
