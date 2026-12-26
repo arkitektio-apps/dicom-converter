@@ -586,7 +586,7 @@ requires-dist = [
     { name = "arkitekt", extras = ["all"], specifier = ">=19.10.0" },
     { name = "dask", extras = ["array"], specifier = ">=2026.8.0" },
     { name = "kanne", specifier = ">=2.7.1" },
-    { name = "mikro", specifier = ">=17.0.0" },
+    { name = "mikro", specifier = ">=17.2.0" },
     { name = "nibabel", specifier = ">=5.3" },
     { name = "numpy", specifier = ">=2.5.4" },
     { name = "pydicom", specifier = ">=3.0" },
@@ -1090,7 +1090,7 @@ wheels = [
 
 [[package]]
 name = "mikro"
-version = "17.0.0"
+version = "17.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "arkitekt-spec", extra = ["vouch"] },
@@ -1105,9 +1105,9 @@ dependencies = [
     { name = "websockets" },
     { name = "zarr" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/68/55/d9893c62a1206edbdca7848a66ec98f702cdcb33daa9d20330487a1f49d3/mikro-17.0.0.tar.gz", hash = "sha256:2c4d5c4854de9dea80a4214eb0ca6c22b6ceaa4808fe93075a5c26bd7d9e40ab", size = 1007020, upload-time = "2026-12-25T14:26:02.384Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7a/fd/e7a1e772f685b8961f72d03f8051ffd1beac8cc35aa67d40f268dac2bd50/mikro-17.2.0.tar.gz", hash = "sha256:fe857edd0343adb5aab793678449420905a9aad41f0c997c740e3821198502aa", size = 975874, upload-time = "2026-12-26T18:37:20.346Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/04/a6/18709deeb3d460071c6ac0efdf35b9e6755cd267e66e81fe99b6e658edc0/mikro-17.0.0-py3-none-any.whl", hash = "sha256:d40231d0f4101e66df74f7265412340815591a3ed73ae9a5085afb4ab3b22ee7", size = 1400608, upload-time = "2026-12-25T14:26:00.83Z" },
+    { url = "https://files.pythonhosted.org/packages/cf/a1/f35cd5a460af754484fbaa72f8bfef8c08e02d14828532dc30116afde792/mikro-17.2.0-py3-none-any.whl", hash = "sha256:d4a851d56067de8690ead0d827a461b0425bbc7ccfab3247b77d8fc485025ddf", size = 1364155, upload-time = "2026-12-26T18:37:18.477Z" },
 ]
 
 [[package]]
