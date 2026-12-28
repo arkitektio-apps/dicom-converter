@@ -2,6 +2,19 @@
 
 <!-- version list -->
 
+## v1.1.1 (2026-12-28)
+
+### Bug Fixes
+
+- A header's unit is kept only where it is one, and fits the values
+  ([`22242da`](https://github.com/arkitektio-apps/dicom-converter/commit/22242dae3d5f8e7adf9cdd4238ee5fb304c37b69))
+
+### Build System
+
+- Needs kanne 2.8, which knows HU, and mikro 17.3
+  ([`8e96613`](https://github.com/arkitektio-apps/dicom-converter/commit/8e9661324ffaef4ebd067ca37563950e8549b392))
+
+
 ## v1.1.0 (2026-12-26)
 
 ### Bug Fixes
