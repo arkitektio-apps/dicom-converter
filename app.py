@@ -27,6 +27,7 @@ from mikro.api.schema import (
     Blending,
     ColorMap,
     CoordinateAnchorInput,
+    DefaultDisplayInput,
     DimensionPartInput,
     Entity,
     Event,
@@ -332,6 +333,8 @@ class ChannelSpec:
     color: tuple[int, int, int, int]
     histogram: ValueHistogramInput
     clim: tuple[float, float]
+    #: The scanner's own window, where the file has one: how it is drawn in any scene.
+    window: tuple[float, float] | None = None
 
 
 def channel_label(volume: dicom.Volume, index: int) -> str:
@@ -381,19 +384,23 @@ def channel_specs(volume: dicom.Volume, data: xr.DataArray, pyramid: Sequence[xr
                 color=color,
                 histogram=histogram,
                 clim=(float(clim[0]), float(clim[1])),
+                window=None if volume.rgb else window,
             )
         )
     return specs
 
 
 def channel_anchors(volume: dicom.Volume, specs: Sequence[ChannelSpec]) -> list[CoordinateAnchorInput]:
-    """Per channel its label, its histogram and what its values are of."""
+    """Per channel its label, its histogram, what its values are of and the window the scanner gave it."""
     return [
         CoordinateAnchorInput(
             axis_anchors=(AxisAnchorInput(axis="c", value=spec.index),),
             value_histogram=spec.histogram,
             label=LabelInput(label=spec.label),
             meaning=meaning(volume, spec.index),
+            default_display=DefaultDisplayInput(clim_min=spec.window[0], clim_max=spec.window[1])
+            if spec.window
+            else None,
         )
         for spec in specs
     ]
