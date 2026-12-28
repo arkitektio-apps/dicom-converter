@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+from kanne.scalars import is_arbitrary_unit, parse_dimension, parse_unit
 from mikro.api.schema import (
     ClaimInput,
     ClaimKind,
@@ -684,6 +685,24 @@ QUANTITIES = {
 }
 
 
+#: What each is measured in: a unit of the dimension of one of these. The server refuses another.
+MEASURED_IN = {ValueQuantity.PHASE: ("rad",), ValueQuantity.FIELD_MAP: ("Hz", "T")}
+
+
+def unit_of(quantity: ValueQuantity, said: object) -> str | None:
+    """The unit a header names, where it is one, and one of this quantity: "US" and "normalized" are none."""
+    if not isinstance(said, str):
+        return None
+    try:
+        unit = parse_unit(said)
+        dimension = parse_dimension(unit)
+    except ValueError:
+        return None
+    units = MEASURED_IN.get(quantity)
+    fits = units is None or is_arbitrary_unit(unit) or dimension in {parse_dimension(one) for one in units}
+    return unit if fits else None
+
+
 def meaning(volume: dicom.Volume, channel: int) -> ValueMeaningInput | None:
     """What a channel's numbers are. The unit only where the header says it."""
     if volume.rgb:
@@ -696,5 +715,4 @@ def meaning(volume: dicom.Volume, channel: int) -> ValueMeaningInput | None:
             return ValueMeaningInput(quantity=ValueQuantity.ATTENUATION, unit="HU")
         return None
     kind = QUANTITIES.get(volume.channels[channel][0])
-    # "US" is DICOM's word for unspecified, and "normalized" for no unit at all.
-    return kind and ValueMeaningInput(quantity=kind, unit=None if unit in (None, "US", "normalized") else unit)
+    return kind and ValueMeaningInput(quantity=kind, unit=unit_of(kind, unit))
