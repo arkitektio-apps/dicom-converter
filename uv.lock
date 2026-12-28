@@ -585,8 +585,8 @@ dev = [
 requires-dist = [
     { name = "arkitekt", extras = ["all"], specifier = ">=19.10.0" },
     { name = "dask", extras = ["array"], specifier = ">=2026.8.0" },
-    { name = "kanne", specifier = ">=2.7.1" },
-    { name = "mikro", specifier = ">=17.2.0" },
+    { name = "kanne", specifier = ">=2.8.0" },
+    { name = "mikro", specifier = ">=17.3.0" },
     { name = "nibabel", specifier = ">=5.3" },
     { name = "numpy", specifier = ">=2.5.4" },
     { name = "pydicom", specifier = ">=3.0" },
@@ -967,15 +967,15 @@ wheels = [
 
 [[package]]
 name = "kanne"
-version = "2.7.1"
+version = "2.8.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pint" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/05/e8/0b6181aabbe6dc799736c123af56b386b9270dabdd4017e64912d1316cdc/kanne-2.7.1.tar.gz", hash = "sha256:481dd08444bfed5a8827c2ae79fb5fe8b4b3599ec893a7e7c77deffff115586d", size = 19410, upload-time = "2026-12-25T12:33:22.647Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cf/f1/5b5d082123f81a4a3b9fa039658d65780d28d4b228c5266d65fe9404aab8/kanne-2.8.0.tar.gz", hash = "sha256:0baafba69aa4d820941e83ae36dadeff2e7d3c8567848020fcb3006fcba3d88c", size = 19645, upload-time = "2026-12-28T17:59:39.362Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0f/95/ec3c2e26fd84aa359aa0a20c087f0569fdbb1da7f3b75deb1ca10fd3af61/kanne-2.7.1-py3-none-any.whl", hash = "sha256:0bc2fea300dc53568c14420866559067d0fd0af833ba6f0d60706d294988e3ce", size = 20962, upload-time = "2026-12-25T12:33:21.905Z" },
+    { url = "https://files.pythonhosted.org/packages/0d/cb/962d383b88e21a94f657280ec8051e427fb61d4b34831b9499f78f75df90/kanne-2.8.0-py3-none-any.whl", hash = "sha256:b988053f04bb6b881ff9126f2f8fe4b038baba2a89d948c4a0f27bd196059a30", size = 21249, upload-time = "2026-12-28T17:59:38.438Z" },
 ]
 
 [[package]]
@@ -1090,7 +1090,7 @@ wheels = [
 
 [[package]]
 name = "mikro"
-version = "17.2.0"
+version = "17.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "arkitekt-spec", extra = ["vouch"] },
@@ -1105,9 +1105,9 @@ dependencies = [
     { name = "websockets" },
     { name = "zarr" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7a/fd/e7a1e772f685b8961f72d03f8051ffd1beac8cc35aa67d40f268dac2bd50/mikro-17.2.0.tar.gz", hash = "sha256:fe857edd0343adb5aab793678449420905a9aad41f0c997c740e3821198502aa", size = 975874, upload-time = "2026-12-26T18:37:20.346Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/10/43/0b0edc0ff6839d1102dac23310f34f59d7a824eed445bdfb7c94c8b8b61f/mikro-17.3.0.tar.gz", hash = "sha256:e06b623a83b92925f8ffb9af2b00f34c90f990e41d1f13c31dcdfda7afa87c8f", size = 979792, upload-time = "2026-12-28T18:40:10.291Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/cf/a1/f35cd5a460af754484fbaa72f8bfef8c08e02d14828532dc30116afde792/mikro-17.2.0-py3-none-any.whl", hash = "sha256:d4a851d56067de8690ead0d827a461b0425bbc7ccfab3247b77d8fc485025ddf", size = 1364155, upload-time = "2026-12-26T18:37:18.477Z" },
+    { url = "https://files.pythonhosted.org/packages/9a/f3/491cb65e2a29e7994260f28bdd46d18d0bf38f0d75a3d81e85e1f3213558/mikro-17.3.0-py3-none-any.whl", hash = "sha256:d685feb16433121282f072da02edbeeb2ac0cc5675f9cebd1b5e21af16ecfd03", size = 1370736, upload-time = "2026-12-28T18:40:08.597Z" },
 ]
 
 [[package]]
