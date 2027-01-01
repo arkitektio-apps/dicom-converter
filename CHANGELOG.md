@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v1.1.2 (2027-01-01)
+
+### Bug Fixes
+
+- The scanner's window is the dataset's own, in every scene
+  ([`f2e3a7b`](https://github.com/arkitektio-apps/dicom-converter/commit/f2e3a7b45624f3724524ea7bd7b58270a215d611))
+
+
 ## v1.1.1 (2026-12-28)
 
 ### Bug Fixes
